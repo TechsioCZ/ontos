@@ -11,9 +11,33 @@ import {
   importState,
   notMeasured,
   notShown,
+  pagePasses,
   roundsOf,
   rowsOf,
 } from './verdict.ts';
+
+test('a slow first round still reaches cart and checkout before any extra rounds, without losing visits', () => {
+  for (const audience of ['guest', 'customer', 'company'] as const) {
+    for (const rounds of [1, 3, 5]) {
+      const { first, withGoods, remaining } = pagePasses(audience, rounds);
+      assert.deepEqual(withGoods.pages, ['cart', 'checkout']);
+      const visits = [first, withGoods, remaining].flatMap(({ pages, fromRound, untilRound }) =>
+        Array.from({ length: untilRound - fromRound }, (_, i) =>
+          pages.map((page) => `${page}:${fromRound + i}`),
+        ).flat(),
+      );
+      const pages = AUDIENCES[audience].pages;
+      assert.deepEqual(
+        visits.slice(0, pages.length),
+        pages.map((page) => `${page}:0`),
+      );
+      assert.deepEqual(
+        visits.toSorted(),
+        pages.flatMap((page) => Array.from({ length: rounds }, (_, i) => `${page}:${i}`)).toSorted(),
+      );
+    }
+  }
+});
 
 /** Every guest page in every layout and visit at one second, except product, desktop, first visit. */
 const guest = (product: (number | null)[]): Sample[] =>

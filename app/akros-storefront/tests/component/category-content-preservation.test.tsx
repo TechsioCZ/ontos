@@ -28,6 +28,7 @@ const categories: CatalogCategory[] = [
     name: "Šrouby",
     parentId: "material",
     position: 1,
+    seoTitle: "Nerezové šrouby pro venkovní spoje",
     slug: "srouby",
   },
   {
@@ -112,7 +113,7 @@ const renderCategory = async (compact: boolean) => {
   // Each representation gets fresh real modules and the same native Next/React SSR runtime.
   rstest.resetModules();
   const [
-    { default: CategoryPage },
+    { default: CategoryPage, generateMetadata },
     { getShellSnapshot },
     { CatalogProvider },
     { MarketProvider },
@@ -212,6 +213,17 @@ const renderCategory = async (compact: boolean) => {
       });
       // The page can hand React its main and breadcrumb before cold content is ready.
       cards.resolve(true);
+      // A stored SEO text wins; without one the category's short description, which its own read carries, is published.
+      expect(
+        await generateMetadata({
+          params: Promise.resolve({ slug: "srouby" }),
+          searchParams: Promise.resolve({}),
+        }),
+      ).toMatchObject({
+        description:
+          "Šrouby z nerezové oceli pro venkovní spoje. Šrouby v e-shopu AKROS. Sortiment: Nerezový spojovací materiál. Ceny a skladová dostupnost online.",
+        title: "Nerezové šrouby pro venkovní spoje",
+      });
       const pageNavigation = await navigationQueries();
       expect(pageNavigation.slice(shellNavigation.length)).toEqual([]);
       const Component = () => (

@@ -8,7 +8,7 @@ import { useAtomValue } from '@app/core-runtime/ui/form';
 import { DateTime, Option } from 'effect';
 import { useRef } from 'react';
 import type { ProductPatch } from '../../../../../shared/actions/apply-command.ts';
-import type { CategoryTrail, ProductRecord } from '../../../../../shared/apis/records.ts';
+import type { CategoryTrail, ProductRecord, RecordsResponse } from '../../../../../shared/apis/records.ts';
 import { CategorySearchCombobox } from './category-search-combobox.tsx';
 import { ProductTabSaveBar, useProductTabSave } from './product-tab-save.tsx';
 import { productVersionOf } from './products-api.ts';
@@ -38,6 +38,8 @@ export interface CatalogContentPanelProps {
   readonly onReload: () => void;
   readonly product: ProductRecord;
   readonly revision: number;
+  /** The company's storefront, whose automatic SEO the tab shows. */
+  readonly storefrontKind?: RecordsResponse['storefrontKind'];
 }
 
 /** No category paths: the product has none besides its own. */
@@ -220,6 +222,7 @@ const CatalogContentFields = ({
   onReload,
   product,
   revision,
+  storefrontKind,
 }: CatalogContentPanelProps) => {
   const { t } = useModernI18n();
   const form = Option.getOrElse(useAtomValue(contentDraft), () => contentDraftOf(product, categoryTrails));
@@ -314,6 +317,7 @@ const CatalogContentFields = ({
         hasCategoryTree={hasCategoryTree}
         hasPrimaryCategory={(picked?.id ?? product.categoryId) !== undefined}
         product={product}
+        storefrontKind={storefrontKind}
       />
       <ContentExtrasError invalid={contentExtrasInvalid(form.extras)} />
 

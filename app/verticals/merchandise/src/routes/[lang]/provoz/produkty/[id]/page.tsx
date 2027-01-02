@@ -160,6 +160,7 @@ const ProductDetailPageContent = ({ context, legalEntityId, routeParams, search 
           product={state.product}
           revision={state.response.revision}
           showTranslations={state.response.showCatalogTranslations === true}
+          storefrontKind={state.response.storefrontKind}
           tab={productTab(url.query, variantId, state.product)}
           variantId={variantId}
           vat={companyVatOf(state.response)}

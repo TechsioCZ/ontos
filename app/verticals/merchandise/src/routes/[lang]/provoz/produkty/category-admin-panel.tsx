@@ -17,6 +17,8 @@ import {
   FormBuilder,
   FormReact,
   FormRoot,
+  SuggestedTextAreaField,
+  SuggestedTextField,
   SwitchField,
   TextAreaField,
   TextField,
@@ -31,6 +33,7 @@ import type { Dispatch, SetStateAction } from 'react';
 import { useRef, useState } from 'react';
 import type { CategoryNode, ProductId } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { CatalogCategoryIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { automaticCategorySeo } from '@app/merchandise-storefront-contracts/storefront-seo';
 import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { useRecordForm } from '../../../../ui/record-form.ts';
 import { newUuid } from './browser-crypto.ts';
@@ -55,7 +58,8 @@ import { loadProductRecord } from './product-reads.ts';
 import type { ProductRecordState } from './product-reads.ts';
 import { useImageSource } from './product-image-source.ts';
 import { ProductSearchCombobox } from './product-search.tsx';
-import type { ProductRecord } from '../../../../../shared/apis/records.ts';
+import { SeoText } from './seo-text.tsx';
+import type { ProductRecord, RecordsResponse } from '../../../../../shared/apis/records.ts';
 
 /** An uploaded photo's admin preview: the governed media read, since the shell has no /obrazky route. */
 /** What a storefront address may contain. */
@@ -158,6 +162,8 @@ const categoryForm = FormReact.make(
     .addField('parent', CategoryParentSchema)
     .addField('positionText', Schema.String)
     .addField('published', Schema.Boolean)
+    .addField('seoDescription', Schema.OptionFromNullOr(Schema.String))
+    .addField('seoTitle', Schema.OptionFromNullOr(Schema.String))
     .addField('slug', Schema.String)
     .addField('slugEn', Schema.String)
     .addField('slugSk', Schema.String),
@@ -174,6 +180,8 @@ const categoryForm = FormReact.make(
       parent: unrenderedField<CategoryDraft['parent']>(),
       positionText: TextField,
       published: SwitchField,
+      seoDescription: SuggestedTextAreaField,
+      seoTitle: SuggestedTextField,
       slug: TextField,
       slugEn: TextField,
       slugSk: TextField,
@@ -185,6 +193,8 @@ const categoryForm = FormReact.make(
 const categoryParentField = categoryForm.getFieldAtoms(categoryForm.fields.parent);
 const categoryPositionField = categoryForm.getFieldAtoms(categoryForm.fields.positionText);
 const categoryImageField = categoryForm.getFieldAtoms(categoryForm.fields.imageSrc);
+const categorySeoDescriptionField = categoryForm.getFieldAtoms(categoryForm.fields.seoDescription);
+const categorySeoTitleField = categoryForm.getFieldAtoms(categoryForm.fields.seoTitle);
 /** The form's values are the category draft itself. */
 const sameDraft = (draft: CategoryDraft): CategoryDraft => draft;
 const valuesAsDraft = (values: CategoryDraft): CategoryDraft => values;
@@ -254,26 +264,30 @@ const CategoryHistory = ({ selected }: { readonly selected: CategoryNode }) => (
 );
 
 interface CategoryEditorProps {
+  readonly childNames: readonly string[];
   /** The record's draft (`useRecordDraft`), which owns the form's values. */
   readonly draft: CategoryDraft;
   /** The form was submitted (Enter in a field): the same one save as the Save button. */
   readonly onSave: () => void;
-  readonly parentName: string | undefined;
+  readonly parentNames: readonly string[];
   readonly selected: CategoryNode;
   readonly setDraft: Dispatch<SetStateAction<CategoryDraft>>;
   readonly showTranslations: boolean;
   readonly siblings: readonly CategoryNode[];
+  readonly storefrontKind: RecordsResponse['storefrontKind'];
 }
 
 /** The category's own fields. Editing them changes the draft only; the panel's Save button sends it. */
 const CategoryEditor = ({
+  childNames,
   draft: recordDraft,
   onSave,
-  parentName,
+  parentNames,
   selected,
   setDraft,
   showTranslations,
   siblings,
+  storefrontKind,
 }: CategoryEditorProps) => {
   const { language, t } = useModernI18n();
   useRecordForm({ draft: recordDraft, draftOf: valuesAsDraft, form: categoryForm, setDraft, valuesOf: sameDraft });
@@ -291,12 +305,20 @@ const CategoryEditor = ({
   const setParent = useAtomSet(categoryParentField.setValue);
   const setPosition = useAtomSet(categoryPositionField.setValue);
   const setImageSrc = useAtomSet(categoryImageField.setValue);
+  const setSeoTitle = useAtomSet(categorySeoTitleField.setValue);
+  const setSeoDescription = useAtomSet(categorySeoDescriptionField.setValue);
+  const automaticSeo = automaticCategorySeo(
+    { children: childNames, description: draft.description, name: draft.name.trim(), parents: parentNames },
+    storefrontKind === 'akros',
+    '',
+  );
   const errors = categoryDraftErrors(draft);
   const { name: nameError, position: positionError, slug: slugError } = errors;
   const siblingNames = siblings
     .slice(0, 6)
     .map((c) => `${c.name} (${c.position})`)
     .join(', ');
+  const parentName = parentNames.at(-1);
   const parentDescription = parentName === undefined ? '' : ` · nadřazená kategorie: ${parentName}`;
   const nameMessage = nameError === 'required' ? 'Zadejte název kategorie' : 'Název může mít nejvýše 200 znaků';
   const positionMessage = Match.value(positionError).pipe(
@@ -392,6 +414,26 @@ const CategoryEditor = ({
         label={t('merchandise.ui.categoryDescription')}
         maxLength={50_000}
         name="longDescription"
+      />
+      <SeoText
+        automatic={automaticSeo.title}
+        field={categoryForm.seoTitle}
+        id="category-seo-title"
+        label={t('merchandise.ui.seoTitle')}
+        limit={200}
+        name="seoTitle"
+        onAutomatic={() => setSeoTitle(null)}
+        value={draft.seoTitle}
+      />
+      <SeoText
+        automatic={automaticSeo.description}
+        field={categoryForm.seoDescription}
+        id="category-seo-description"
+        label={t('merchandise.ui.seoDescription')}
+        limit={500}
+        name="seoDescription"
+        onAutomatic={() => setSeoDescription(null)}
+        value={draft.seoDescription}
       />
       <categoryForm.imageSrc
         helpText="Akros zobrazí jen cestu začínající /…, https adresu na www.akros.cz/data/ nebo hostitele z STOREFRONT_IMAGE_HOSTS; jinou adresu vynechá. Tlačítko Vybrat z fotek produktu vloží cestu /obrazky/… k nahrané fotce; funguje, dokud je ten produkt zveřejněný."
@@ -698,13 +740,18 @@ const CategoryDeleteSection = ({
 
 interface CategoryEditPanelProps {
   readonly category: CategoryNode;
+  /** Its published subcategories, in the shop's order. */
+  readonly childNames: readonly string[];
   readonly onBack: () => void;
   readonly onDeleted: () => void;
   readonly onSaved: (next: CategoryNode, revision: number) => void;
-  readonly parentName: string | undefined;
+  /** The categories above it, the main one first. */
+  readonly parentNames: readonly string[];
   readonly revision: number;
   readonly showTranslations: boolean;
   readonly siblings: readonly CategoryNode[];
+  /** The company's storefront, whose automatic SEO the panel shows. */
+  readonly storefrontKind?: RecordsResponse['storefrontKind'];
 }
 
 /**
@@ -714,13 +761,15 @@ interface CategoryEditPanelProps {
  */
 export const CategoryEditPanel = ({
   category,
+  childNames,
   onBack,
   onDeleted,
   onSaved,
-  parentName,
+  parentNames,
   revision,
   showTranslations,
   siblings,
+  storefrontKind,
 }: CategoryEditPanelProps) => {
   const { language, t } = useModernI18n();
   const labels = saveLabelsFor(language);
@@ -739,7 +788,7 @@ export const CategoryEditPanel = ({
           }),
         ),
       ),
-    server: draftOf(category, parentName),
+    server: draftOf(category, parentNames.at(-1)),
   });
   const blocker = useBlocker({ enableBeforeUnload: false, shouldBlockFn: () => record.dirty, withResolver: true });
   const guard = useUnsavedChangesGuard({ draft: record, navigation: blocker, onDiscard: record.discard });
@@ -778,13 +827,15 @@ export const CategoryEditPanel = ({
         >
           <p className="text-fg-secondary text-sm">Uložené změny uvidí zákazník v e-shopu.</p>
           <CategoryEditor
+            childNames={childNames}
             draft={record.draft}
             onSave={handleSave}
-            parentName={parentName}
+            parentNames={parentNames}
             selected={category}
             setDraft={record.setDraft}
             showTranslations={showTranslations}
             siblings={siblings}
+            storefrontKind={storefrontKind}
           />
         </FormRoot>
         <CategoryDeleteSection

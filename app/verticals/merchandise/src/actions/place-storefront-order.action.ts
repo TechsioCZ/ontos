@@ -35,9 +35,10 @@ export const placeStorefrontOrderAction = defineAction(
       workloads: ['demo.storefront-client'],
     },
     actionKey: 'demo.merchandise.place-storefront-order',
-    // A quote stores nothing, and a saved cart is shown to its own customer alone.
+    // A quote stores nothing, a saved cart is shown to its own customer alone, and a feed run changes no order.
     announcesLiveChange: ({ command }) =>
       !Predicate.isTagged(command, 'SaveCustomerCarts') &&
+      !Predicate.isTagged(command, 'RecordFeedRun') &&
       !(Predicate.isTagged(command, 'PlaceStorefrontOrder') && command.dryRun === true),
     auditProfile: 'standard',
     domainErrorSchema: MerchandiseErrorSchema,

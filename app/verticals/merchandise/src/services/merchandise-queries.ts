@@ -1597,6 +1597,8 @@ interface CategoryTreeContent {
   localized?: unknown;
   longDescription?: string;
   published?: boolean;
+  seoDescription?: string;
+  seoTitle?: string;
 }
 
 /** A category row's `localized` column, read leniently to find the row by a slug (the node decodes it strictly). */
@@ -1696,6 +1698,8 @@ export const categoryTree = Effect.fn('MerchandiseQueries.categoryTree')(functio
         parentId: categories.parentId,
         position: categories.position,
         published: categories.published,
+        seoDescription: categories.seoDescription,
+        seoTitle: categories.seoTitle,
         slug: categories.slug,
       })
       .from(categories)
@@ -1800,6 +1804,12 @@ export const categoryTree = Effect.fn('MerchandiseQueries.categoryTree')(functio
       }
       if (row.imageSrc !== null) {
         content.imageSrc = row.imageSrc;
+      }
+      if (row.seoDescription !== null) {
+        content.seoDescription = row.seoDescription;
+      }
+      if (row.seoTitle !== null) {
+        content.seoTitle = row.seoTitle;
       }
       if (row.history !== null && row.history !== undefined) {
         content.history = row.history;

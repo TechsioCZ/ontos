@@ -143,10 +143,11 @@ const editCategory = (showTranslations: boolean, onSaved: (next: typeof translat
   mount(
     <CategoryEditPanel
       category={translatedCategory}
+      childNames={[]}
       onBack={constVoid}
       onDeleted={constVoid}
       onSaved={onSaved}
-      parentName={undefined}
+      parentNames={[]}
       revision={4}
       showTranslations={showTranslations}
       siblings={[]}

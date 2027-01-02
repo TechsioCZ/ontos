@@ -269,6 +269,9 @@ export const categories = merchandiseSchema.table.withRLS(
     parentId: text('parent_id'),
     position: doublePrecision('position').notNull(),
     published: boolean('published'),
+    /** Manual SEO; null or '' means automatic. */
+    seoDescription: text('seo_description'),
+    seoTitle: text('seo_title'),
     slug: text('slug').notNull(),
   },
   (table) => [
@@ -333,6 +336,31 @@ export const customerCarts = merchandiseSchema.table.withRLS(
   (table) => [
     primaryKey({ columns: [table.tenantId, table.legalEntityId, table.customerAccountId, table.marketId] }),
     ...tenantLegalEntityRlsPolicies('demo_merchandise_cart_scope', table.tenantId, table.legalEntityId),
+  ],
+);
+
+/**
+ * One product feed of a storefront in one market: staff write `settings` (null: the defaults) and the run request, the
+ * storefront its last run. A row per feed, so the feeds never wait for each other nor for the catalog revision.
+ */
+export const storefrontFeeds = merchandiseSchema.table.withRLS(
+  'storefront_feeds',
+  {
+    ...scopeColumns,
+    feed: text('feed').notNull(),
+    lastRun: jsonb('last_run'),
+    lastRunStartedAt: timestamp('last_run_started_at', { withTimezone: true }),
+    marketId: uuid('market_id').notNull(),
+    revision: integer('revision').default(0).notNull(),
+    runRequestedAt: timestamp('run_requested_at', { withTimezone: true }),
+    settings: jsonb('settings'),
+    storefrontAppId: text('storefront_app_id').notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.tenantId, table.legalEntityId, table.storefrontAppId, table.marketId, table.feed],
+    }),
+    ...tenantLegalEntityRlsPolicies('demo_merchandise_feed_scope', table.tenantId, table.legalEntityId),
   ],
 );
 
@@ -487,5 +515,6 @@ export const merchandiseRelations = defineRelations({
   products,
   productVariants,
   stockMovements,
+  storefrontFeeds,
   withdrawals,
 });

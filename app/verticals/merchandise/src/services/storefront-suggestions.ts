@@ -9,12 +9,14 @@ import type {
   StorefrontSuggestionVariant,
 } from '@app/merchandise-storefront-contracts/storefront-records';
 import {
+  akrosSearchRulesOf,
   MinorAmountSchema,
   ProductVariantSchema,
   VariantIdSchema,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { ProductRecord, VariantRecord } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { LocalizedVariantNamesSchema } from '@app/merchandise-storefront-contracts/localized-names';
+import { searchAliasesOf, withSearchAliases } from '@app/merchandise-storefront-contracts/search-rules';
 
 import { products } from '../database/schema.ts';
 import { searchVariantOffer } from './market-pricing.ts';
@@ -181,11 +183,13 @@ export const storefrontSuggestions = Effect.fn('MerchandiseQueries.storefrontSug
     if (page.head === null) {
       return yield* new MerchandiseStoreFailure({ reason: CATALOG_NOT_INITIALIZED_REASON });
     }
+    const aliases = searchAliasesOf(akrosSearchRulesOf(page.head.storefrontCatalogSettings ?? {}));
     const evidence = yield* forEachInTurns(
       page.searchRows,
       (_rows, index) =>
         decodeSearchRows(scope, SuggestionRowsSchema, page, index).pipe(
           Effect.tap(({ variants }) => withinVariantBound(variants)),
+          Effect.map((rows) => (aliases.length === 0 ? rows : withSearchAliases(rows, aliases))),
         ),
       turn,
     );

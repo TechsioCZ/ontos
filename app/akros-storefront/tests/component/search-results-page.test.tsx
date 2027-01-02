@@ -262,6 +262,9 @@ describe("the results of a word", () => {
     expect(cardReads()[0]).toMatchObject({ fields: "full", variantIds: ["v1"] });
     const several = await visitWithTexts({ q: "vrut nerez" });
     expect(several.hrefs).toEqual(["/cs/produkt/vruty?variant=vrut+nerez#product-variants"]);
+    // A misspelled word finds the same, and its link filters by the corrected word.
+    const misspelled = await visitWithTexts({ q: "vruut nerez" });
+    expect(misspelled.hrefs).toEqual(several.hrefs);
   });
 
   it.each(["šroub 07", "vrut pozinkovany"])(

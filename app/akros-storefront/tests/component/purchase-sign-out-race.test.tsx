@@ -8,7 +8,7 @@ import { CartProvider } from "@/features/cart/cart-provider";
 import { ProductPurchaseForm } from "@/features/cart/product-purchase-form";
 import { ProductVariantsProvider } from "@/features/cart/product-variants-context";
 import { resetCustomerData } from "@/features/cart/reset-customer-data";
-import { getVariantRangeFilters } from "@/lib/product-variant-filters";
+import { getVariantRangeFilters } from "@app/merchandise-storefront-contracts/variant-ranges";
 import { toFilterBounds } from "@/lib/product-variant-table";
 import type { CatalogProductVariant } from "@/ontos/catalog-types";
 import { fixtureCatalog, fixtureProducts } from "../support/catalog-fixture";

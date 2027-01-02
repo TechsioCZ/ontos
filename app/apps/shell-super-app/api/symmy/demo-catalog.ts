@@ -238,9 +238,12 @@ export const executeSymmyDemoCategoriesBatch = Effect.fn('SymmyDemoCatalog.categ
   const categoryRow = Effect.fn('SymmyDemoCatalog.categoryRow')(function* categoryRow(
     category: SymmyDemoCategoriesBatchRequest['categories'][number],
   ) {
-    const { code, parentCode, ...fields } = category;
+    const { code, parentCode, seoDescription, seoTitle, ...fields } = category;
+    // The shop stores no text as ''.
+    const titled = seoTitle === undefined ? fields : { ...fields, seoTitle: seoTitle ?? '' };
+    const described = seoDescription === undefined ? titled : { ...titled, seoDescription: seoDescription ?? '' };
     return {
-      ...fields,
+      ...described,
       _tag: 'CreateCategory' as const,
       id: yield* symmyDemoCategoryId(context.scope, code),
       parentId: parentCode === undefined ? null : yield* symmyDemoCategoryId(context.scope, parentCode),

@@ -553,7 +553,8 @@ it.layer(NodeCrypto.layer)('The fixed SQL cost of one protected company Action',
       // the owner transaction took both fences twice, and a Policy's audit row and the notification were statements of
       // their own: 41 and 24. The lookup by idempotency key ahead of the insert was one more admission statement (26), and
       // the registry read installed the scope the kind read had just installed once more in the owner transaction (18).
-      expect([admission.length, owner.length]).toEqual([25, 17]);
+      // Each fence resolves its scope in the lock statement, saving two calls per company authority check.
+      expect([admission.length, owner.length]).toEqual([21, 15]);
       expect(reading(admission, 'principals')).toBe(0);
       expect(reading(admission, 'access_workload_bindings')).toBe(1);
       // The owner transaction decides on what it reads itself, after it holds the tenant's and the company's fence.

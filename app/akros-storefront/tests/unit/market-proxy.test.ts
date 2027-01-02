@@ -183,6 +183,10 @@ describe("market routing proxy", () => {
         "/sroub-m16-x-40-imbus-hr-din-914-a2?a=1",
         `/cs/produkt/srouby-staveci-s-vnitrnim-sestihranem-a-hrotem-din-914-a2?variantDetail=${hexSocketId}&a=1#product-variants`,
       ],
+      [
+        "/sroub-m16-x-40-imbus-hr-din-914-a2/?a=1",
+        `/cs/produkt/srouby-staveci-s-vnitrnim-sestihranem-a-hrotem-din-914-a2?variantDetail=${hexSocketId}&a=1#product-variants`,
+      ],
       ["/robots.txt", "/robots.txt"],
       ["/api/feeds/cz/heureka?x=1", "/api/feeds/cz/heureka?x=1"],
     ])("moves www %s to its final address on the apex in one 301", async (path, target) => {

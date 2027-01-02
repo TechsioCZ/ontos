@@ -7,9 +7,9 @@ import { indexedOrigin } from "@/ontos/indexing";
 export const dynamic = "force-dynamic";
 
 /**
- * `/sitemap.xml`: the homepage, information pages, categories and products (ŠroubShop: of every live market, with
- * hreflang alternates). robots.ts keeps the nonproduction stage out of search engines; the sitemap is there for feed and
- * search console checks.
+ * `/sitemap.xml`: the homepage, information pages, blog, categories and products (ŠroubShop: of every live market,
+ * with hreflang alternates). robots.ts keeps the nonproduction stage out of search engines; the sitemap is there for
+ * feed and search console checks.
  */
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const [requestHeaders, pages] = await Promise.all([headers(), readSitemap()]);

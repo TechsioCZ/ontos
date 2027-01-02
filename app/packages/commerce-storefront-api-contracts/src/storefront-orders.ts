@@ -8,6 +8,10 @@ import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import {
+  StorefrontFeedRunRequestSchema,
+  StorefrontFeedRunResultSchema,
+} from '@app/merchandise-storefront-contracts/feed-settings';
+import {
   SaveCustomerCartsPayloadSchema,
   PlaceStorefrontOrderPayloadSchema,
   StorefrontOrderResultSchema,
@@ -76,6 +80,11 @@ const storefrontOrdersEndpoints = [
     payload: SaveCustomerCartsPayloadSchema,
     success: Schema.Struct({ revision: Schema.Int }),
   }),
+  HttpApiEndpoint.post('record-feed-run', '/storefront/v1/merchandise/feed-runs', {
+    error: storefrontProblemSchemas,
+    payload: StorefrontFeedRunRequestSchema,
+    success: StorefrontFeedRunResultSchema,
+  }),
   HttpApiEndpoint.post('place', '/storefront/v1/orders', {
     error: storefrontProblemSchemas,
     payload: PlaceStorefrontOrderPayloadSchema,
@@ -101,6 +110,16 @@ export const StorefrontOrdersChannelApi = HttpApi.make('StorefrontOrdersChannelA
       storefrontEndpoints(storefrontOrdersEndpoints, {
         place: placeFacts,
         'place-currency': placeFacts,
+        'record-feed-run': publicAction({
+          audience: { actors: ['guest'], channels: ['B2C'] },
+          errorCodes: placeCodes.filter((code) => !code.startsWith('CUSTOMER_SESSION_')),
+          negative: [edgeTest(TEST_FILE, 'ID-03', 'ID-04', 'RD-08')],
+          ownerOperations: [PLACE_STOREFRONT_ORDER],
+          permission: `${PLACE_STOREFRONT_ORDER}; ${PERMISSION_RELAY}`,
+          positive: [edgeTest(TEST_FILE, 'ACT-11')],
+          purpose:
+            'Records the last build of one product feed of the calling storefront in one market, for its administration: when it started and finished, its result, the numbers of products, offers, exclusions and problems, and up to 100 of the problems with their product and reason. The storefront is the authenticated one, never one the request names. A run that started before the recorded one changes nothing.',
+        }),
         'save-carts': publicAction({
           audience: { actors: ['guest'], channels: ['B2C', 'B2B'] },
           errorCodes: placeCodes,

@@ -8,6 +8,13 @@ import {
   ProductIdReferenceSchema,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
 
+/** The stored form of a SEO text in a draft; '' is automatic. */
+export const seoTextOf = (value: string | null): string => value?.trim() ?? '';
+
+/** A stored SEO text in a draft; null while the e-shop's automatic value applies. */
+export const manualSeoOf = (stored: string | undefined): string | null =>
+  stored === undefined || stored === '' ? null : stored;
+
 export interface DocumentDraft {
   readonly key: number;
   readonly label: string;
@@ -21,8 +28,9 @@ export interface ContentExtras {
   readonly featuredText: string;
   /** Related product ids in display order. */
   readonly related: readonly string[];
-  readonly seoDescription: string;
-  readonly seoTitle: string;
+  /** Manual SEO; null while the e-shop's automatic value applies. */
+  readonly seoDescription: string | null;
+  readonly seoTitle: string | null;
 }
 
 export const contentExtrasOf = (product: ProductRecord, trails: readonly CategoryTrail[] = []): ContentExtras => ({
@@ -34,8 +42,8 @@ export const contentExtrasOf = (product: ProductRecord, trails: readonly Categor
   documents: (product.documents ?? []).map((document, index) => ({ ...document, key: index })),
   featuredText: Option.match(product.featuredPosition ?? Option.none(), { onNone: () => '', onSome: String }),
   related: product.relatedProductIds ?? [],
-  seoDescription: product.seoDescription ?? '',
-  seoTitle: product.seoTitle ?? '',
+  seoDescription: manualSeoOf(product.seoDescription),
+  seoTitle: manualSeoOf(product.seoTitle),
 });
 
 export const documentUrlInvalid = (url: string) => {
@@ -56,8 +64,8 @@ export const featuredInvalid = (text: string) => {
 export const contentExtrasInvalid = (extras: ContentExtras): boolean =>
   featuredInvalid(extras.featuredText) ||
   extras.brand.trim().length > 120 ||
-  extras.seoTitle.trim().length > 200 ||
-  extras.seoDescription.trim().length > 500 ||
+  seoTextOf(extras.seoTitle).length > 200 ||
+  seoTextOf(extras.seoDescription).length > 500 ||
   extras.documents.length > 20 ||
   extras.documents.some(
     (document) =>
@@ -94,11 +102,11 @@ export const addContentExtrasPatch = (patch: MutablePatch, extras: ContentExtras
   if (extras.brand.trim() !== (product.brand ?? '')) {
     patch.brand = extras.brand.trim();
   }
-  if (extras.seoTitle.trim() !== (product.seoTitle ?? '')) {
-    patch.seoTitle = extras.seoTitle.trim();
+  if (seoTextOf(extras.seoTitle) !== (product.seoTitle ?? '')) {
+    patch.seoTitle = seoTextOf(extras.seoTitle);
   }
-  if (extras.seoDescription.trim() !== (product.seoDescription ?? '')) {
-    patch.seoDescription = extras.seoDescription.trim();
+  if (seoTextOf(extras.seoDescription) !== (product.seoDescription ?? '')) {
+    patch.seoDescription = seoTextOf(extras.seoDescription);
   }
   const documents = extras.documents.map((document) => ({ label: document.label.trim(), url: document.url.trim() }));
   if (!sameDocuments(documents, product.documents ?? [])) {

@@ -16,8 +16,17 @@ import type { PageKind } from './clock.ts';
 import { startPageClock, visit } from './clock.ts';
 import { TIME_TAG } from './report.ts';
 import { readSamples, saveSamples } from './store.ts';
-import type { Audience, Sample } from './verdict.ts';
-import { asksDocumentEnd, asksParts, AUDIENCES, notMeasured, notShown, roundsOf, rowsOf } from './verdict.ts';
+import type { Audience, PagePass, Sample } from './verdict.ts';
+import {
+  asksDocumentEnd,
+  asksParts,
+  AUDIENCES,
+  notMeasured,
+  notShown,
+  pagePasses,
+  roundsOf,
+  rowsOf,
+} from './verdict.ts';
 
 const PATHS: Record<PageKind, string> = {
   home: '/cs',
@@ -29,9 +38,6 @@ const PATHS: Record<PageKind, string> = {
   orders: '/cs/historie-objednavek',
   account: '/cs/muj-ucet/prehled',
 };
-/** They need goods in the cart. Preparing those opens the product page, so everything else is measured before. */
-const NEEDS_GOODS: readonly PageKind[] = ['cart', 'checkout'];
-
 const outputDir = path.join(import.meta.dirname, '..', '.e2e');
 const rounds = roundsOf(process.env.AKROS_PAGE_TIME_ROUNDS);
 
@@ -56,14 +62,15 @@ interface Visitor {
 async function measure(
   audience: Audience,
   origin: string,
-  pages: readonly PageKind[],
+  { pages, fromRound, untilRound }: PagePass,
   visitor: Visitor,
   samples: Sample[],
   stopAt: number,
 ): Promise<void> {
+  if (fromRound >= untilRound || isOver(stopAt)) return;
   const hosts = { desktop: await open('desktop', origin), mobile: await open('mobile', origin) };
   try {
-    for (let round = 0; round < rounds; round += 1) {
+    for (let round = fromRound; round < untilRound; round += 1) {
       for (const [index, page] of pages.entries()) {
         const order: Layout[] = (round + index) % 2 === 0 ? ['desktop', 'mobile'] : ['mobile', 'desktop'];
         for (const layout of order) {
@@ -97,18 +104,10 @@ async function measure(
   }
 }
 
-const split = (audience: Audience) => {
-  const pages: readonly PageKind[] = AUDIENCES[audience].pages;
-  return {
-    plain: pages.filter((page) => !NEEDS_GOODS.includes(page)),
-    withGoods: pages.filter((page) => NEEDS_GOODS.includes(page)),
-  };
-};
-
 async function measureGuest(samples: Sample[], stopAt: number): Promise<void> {
   const origin = shopUrl();
-  const { plain, withGoods } = split('guest');
-  await measure('guest', origin, plain, {}, samples, stopAt);
+  const { first, withGoods, remaining } = pagePasses('guest', rounds);
+  await measure('guest', origin, first, {}, samples, stopAt);
   if (isOver(stopAt)) return;
   const visitor: Visitor = {};
   const host = await open('desktop', origin);
@@ -125,6 +124,7 @@ async function measureGuest(samples: Sample[], stopAt: number): Promise<void> {
     await host.close();
   }
   await measure('guest', origin, withGoods, visitor, samples, stopAt);
+  await measure('guest', origin, remaining, {}, samples, stopAt);
 }
 
 /** Signs in once. The goods go into a draft of this run, which is removed again; the checkout is opened, never sent. */
@@ -135,18 +135,20 @@ async function measureSignedIn(
   samples: Sample[],
   stopAt: number,
 ): Promise<void> {
-  const { plain, withGoods } = split(audience);
+  const { first, withGoods, remaining } = pagePasses(audience, rounds);
   const host = await open('desktop', origin);
   try {
     const session = await host.newSession();
     const shop = new Shop(session);
     await signIn(shop);
-    await measure(audience, origin, plain, { state: await session.saveState() }, samples, stopAt);
+    const signedIn = { state: await session.saveState() };
+    await measure(audience, origin, first, signedIn, samples, stopAt);
     if (isOver(stopAt)) return;
     await withDraft(shop, session.browser, newIdentity().token, async () => {
       await addMinimumGoods(shop);
       await measure(audience, origin, withGoods, { state: await session.saveState() }, samples, stopAt);
     });
+    await measure(audience, origin, remaining, signedIn, samples, stopAt);
   } finally {
     await host.close();
   }

@@ -68,7 +68,7 @@ const SearchPage = async ({
     const products = placeholdersLast(priced.products);
     const matches = await readSearchVariantMatches(products, term);
     const items = products.map((product) =>
-      toSearchGridItem(toProductCard(product), term, cs, matches.get(product.id)),
+      toSearchGridItem(toProductCard(product), result.readAs, cs, matches.get(product.id)),
     );
     return (
       <>

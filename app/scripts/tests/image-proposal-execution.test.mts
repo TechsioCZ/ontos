@@ -181,7 +181,7 @@ const selectedInvocation = (sql: string, params: readonly unknown[]) => {
       .split(', ')
       .map((expression, index) => {
         const { column, position } =
-          /^\$(?<position>\d+)::(?:text|uuid) as "(?<column>\w+)"$/u.exec(expression)?.groups ?? {};
+          /^\$(?<position>\d+)::(?:text|uuid|jsonb) as "(?<column>\w+)"$/u.exec(expression)?.groups ?? {};
         expect(column).toBe(fields[index]);
         return [text(column), readCell(params[Number(position) - 1])] as const;
       }),

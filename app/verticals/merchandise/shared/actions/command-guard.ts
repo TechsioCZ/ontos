@@ -45,6 +45,8 @@ export const nonHumanForbiddenCommands: ReadonlySet<string> = new Set([
   'UpdateCategory',
   'DeleteCategory',
   'ConfigureFeed',
+  'ConfigureFeedSettings',
+  'RequestFeedRun',
   'ConfigureStorefrontCatalog',
   // Market price lists and bulk market assortment change money and the whole offer of a market.
   'ConfigureMarket',
@@ -57,7 +59,7 @@ export const nonHumanForbiddenCommands: ReadonlySet<string> = new Set([
 /**
  * Commands only the storefront relay sends (its BFF through the edge, a non-human principal): settling a storefront
  * submission fences an id a shopper's browser holds, and opening a payment answers an order to the shopper who proves
- * it, so no staff session may send them.
+ * it, so no staff session may send them. Only the storefront that built a feed knows how the run ended.
  */
 const storefrontRelayCommands: ReadonlySet<string> = new Set([
   'SaveCustomerCarts',
@@ -65,6 +67,7 @@ const storefrontRelayCommands: ReadonlySet<string> = new Set([
   'StartStorefrontPayment',
   'ChangeStorefrontPayment',
   'SubmitStorefrontWithdrawal',
+  'RecordFeedRun',
 ]);
 
 /** Commands only the source-catalog import Action runs; they write server-owned provenance, so no person sends them. */

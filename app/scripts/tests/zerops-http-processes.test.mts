@@ -58,16 +58,41 @@ it('loads each owner once and routes every cross-shard call to its only private 
   }
 });
 
-it('keeps the Catalog import off the event loop that serves shop pages, in topology order within each process', () => {
+const registryId = 'storefront-registry';
+
+it('separates Merchandise imports from Registry admission without reshuffling the other owners', () => {
   const quiet = ['crm', 'projects', 'payment', 'promotion'];
-  const units = ['party-registry', 'catalog', 'storefront-registry', ...quiet, 'merchandise', 'symmy-integration'].map(
+  const units = ['party-registry', 'catalog', registryId, ...quiet, 'merchandise', 'symmy-integration'].map(
     (id, index) => ({ browser: false, directory: id, id, port: 4200 + index }),
   );
   const shards = unitProcessPlan(units, httpProcessesFor(4)).map(({ units: entries }) => entries.map(({ id }) => id));
   expect(shards).toEqual([
-    ['storefront-registry', ...quiet, 'merchandise'],
-    ['party-registry', 'catalog', 'symmy-integration'],
+    [...quiet, 'merchandise'],
+    ['party-registry', 'catalog', registryId, 'symmy-integration'],
   ]);
+});
+
+it('serves Registry once on one or two shards even when the release omits the Merchandise owner', () => {
+  const units = ['commerce-search', registryId, 'commerce-storefront-api', 'merchandise'].map((id, index) => ({
+    browser: false,
+    directory: id,
+    id,
+    port: 4200 + index,
+  }));
+  for (const selected of [units, units.slice(0, 3)]) {
+    for (const cores of [1, 4]) {
+      const plan = unitProcessPlan(selected, httpProcessesFor(cores));
+      const owners = plan.filter(({ role }) => role === 'owners');
+      const registry = owners.filter(({ units: entries }) => entries.some(({ id }) => id === registryId));
+      expect(registry).toHaveLength(1);
+      expect(plan.flatMap(({ units: entries }) => entries.map(({ port }) => port)).toSorted((a, b) => a - b)).toEqual(
+        selected.map(({ port }) => port),
+      );
+      expect(registry[0]?.units.some(({ id }) => id === 'merchandise')).toBe(
+        cores === 1 && selected.some(({ id }) => id === 'merchandise'),
+      );
+    }
+  }
 });
 
 it('divides the container pool cap between the processes of a set, keeping at least one connection', () => {

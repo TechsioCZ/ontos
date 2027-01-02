@@ -16,6 +16,7 @@ import {
   SOURCE_UPSERT_GROUP_PRODUCTS,
   SOURCE_UPSERT_GROUP_VARIANTS,
 } from '../../shared/actions/apply-command.ts';
+import { PLAYGROUND_COMPANY, PLAYGROUND_TENANT } from '../../shared/domain/playground-catalog-bootstrap.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
 import { ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { Product } from '@app/merchandise-storefront-contracts/merchandise-model';
@@ -889,6 +890,42 @@ const runImport = Effect.fn('WriteStatementsTest.runImport')(function* runImport
     }),
   );
 });
+
+it.live('plans playground imports only on a verified existing head and leaves bootstrap to its owner', () =>
+  Effect.gen(function* playgroundPlanning() {
+    const operation: OperationalScope = {
+      ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+        authContextRef: 'job:write-statements:run:1',
+        authMethod: 'system',
+        principalId: actor.principalId,
+        tenantId: PLAYGROUND_TENANT,
+      })),
+      correlationId: 'playground-planning',
+      legalEntityId: PLAYGROUND_COMPANY,
+    };
+    const prepared = {
+      actionInvocationId: 'import',
+      payload: yield* Schema.decodeEffect(MerchandiseCommandPayloadSchema)({ command: source, expectedRevision: 7 }),
+      tax: { fetched: TEST_FETCHED_TAX, refused: false },
+    };
+    const plan = Effect.fn('WriteStatementsTest.planPlayground')(function* plan(status?: 'IMPORTING' | 'VERIFIED') {
+      const { db, statements } = yield* recording((text) => {
+        if (text.includes('from "demo_merchandise"."catalog_heads"')) {
+          return status === undefined ? [] : [[null, { status }, [], 7, {}, null, '123']];
+        }
+        return text.startsWith('select exists (') ? [[false, false]] : [];
+      });
+      const result = yield* planSourceImport(db, operation, prepared).pipe(Effect.result);
+      expect(statements.every((text) => text.startsWith('select ') && !text.includes('for update'))).toBe(true);
+      return result;
+    });
+    expect(Result.getSuccess(yield* plan())).toEqual(Option.some(Option.none()));
+    expect(Result.isFailure(yield* plan('IMPORTING'))).toBe(true);
+    const verified = Option.getOrThrow(Result.getOrThrow(yield* plan('VERIFIED')));
+    expect(verified.rowVersion).toBe('123');
+    expect(Result.isSuccess(verified.outcome)).toBe(true);
+  }),
+);
 
 it.live('a planned source import reads nothing under the company lock but the version of the head it relied on', () =>
   Effect.gen(function* plannedImport() {

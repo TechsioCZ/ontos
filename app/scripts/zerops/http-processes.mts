@@ -59,6 +59,15 @@ const balancedShards = (units: readonly HostedUnit[], count: number): readonly (
     loads[lightest] = (loads[lightest] ?? 0) + loadOf(unit);
     shardOf.set(unit, lightest);
   }
+  // On STABLE the Merchandise import loop used 0.74 cores while the other owner loop used 0.22. Registry
+  // admission runs on every cart quote. Move only Registry, leaving the rest of the measured assignment intact.
+  if (count === 2) {
+    const merchandise = units.find(({ id }) => id === 'merchandise');
+    const registry = units.find(({ id }) => id === 'storefront-registry');
+    if (merchandise !== undefined && registry !== undefined) {
+      shardOf.set(registry, shardOf.get(merchandise) === 0 ? 1 : 0);
+    }
+  }
   return loads.map((_, shard) => units.filter((unit) => shardOf.get(unit) === shard));
 };
 
