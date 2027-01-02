@@ -1011,6 +1011,46 @@ it.effect('a refused service account, workload or storefront is an error in the 
   }),
 );
 
+it.effect('one expired token does not pause the shop: its next call asks Tax at once, and the log has a warning', () =>
+  Effect.gen(function* expiredShopToken() {
+    const shop: OperationalScope = {
+      ...scopeOf(randomUUID()),
+      authMethod: 'api_key',
+      trustedStorefrontId: storefront,
+    };
+    const calls = yield* Ref.make(0);
+    const source = {
+      read: () =>
+        Ref.updateAndGet(calls, (count) => count + 1).pipe(
+          Effect.flatMap((call) =>
+            call === 1
+              ? Effect.fail(
+                  taxCallFailureOf({
+                    ...problem('GatewayAuthenticationRequiredProblem', 401, 'https://ontos.dev/problems/auth'),
+                    reason: 'subject_authentication_ended',
+                  }),
+                )
+              : Effect.succeed(TEST_TAX_BOOK),
+          ),
+        ),
+    };
+    const levels: string[] = [];
+    const capture = Logger.make(({ logLevel }) => {
+      levels.push(logLevel);
+    });
+    const failure = yield* currentTaxRateBook(shop).pipe(
+      Effect.provideService(TaxRateSource, source),
+      Effect.provideService(Logger.CurrentLoggers, new Set([capture])),
+      Effect.flip,
+    );
+    expect(failure).toMatchObject({ kind: 'CALLER', refusal: 'subject_authentication_ended' });
+    expect(levels).toEqual(['Warn']);
+    const next = yield* currentTaxRateBook(shop).pipe(Effect.provideService(TaxRateSource, source));
+    expect(next.book).toBe(TEST_TAX_BOOK);
+    expect(yield* Ref.get(calls)).toBe(2);
+  }),
+);
+
 it.effect('an answer that does not price the company is used one minute, one that does twelve', () =>
   Effect.gen(function* negativeFreshness() {
     yield* TestClock.setTime(Date.parse('2026-11-13T13:30:00.000Z'));

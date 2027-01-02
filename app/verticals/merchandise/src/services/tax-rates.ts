@@ -759,7 +759,7 @@ const isPerson = ({ authMethod, delegatedByPrincipalId }: OperationalScope) =>
 const logFailedRefresh = (failure: TaxRatesFailure, scope: OperationalScope) => {
   if (failure.kind === 'CALLER') {
     return (
-      isPerson(scope)
+      isPerson(scope) || failure.refusal === 'subject_authentication_ended'
         ? Effect.logWarning('This person was refused a call to Tax; the stored VAT rates serve this read')
         : Effect.logError('A service account or workload was refused a call to Tax; the stored VAT rates serve it')
     ).pipe(Effect.annotateLogs({ authMethod: scope.authMethod, reason: failure.refusal ?? 'unknown' }));
@@ -805,7 +805,11 @@ const runRefresh = Effect.fn('Merchandise.runTaxRatesRefresh')(function* runRefr
     yield* logFailedRefresh(read.failure, scope);
   }
   const at = yield* DateTime.now;
-  if (Result.isFailure(read) && read.failure.kind === 'CALLER') {
+  if (
+    Result.isFailure(read) &&
+    read.failure.kind === 'CALLER' &&
+    read.failure.refusal !== 'subject_authentication_ended'
+  ) {
     // Before the refresh ends, so the same caller cannot start another one in between.
     yield* pauseCaller(scope, { refusal: read.failure.refusal, refusedAt: at });
   }
