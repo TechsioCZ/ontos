@@ -314,6 +314,8 @@ const symmyAdmissionActions: ReadonlySet<string> = new Set([
 const symmyCopyRecordAction = 'integration.symmy.record-symmy-copies';
 const symmyRouteReadKey = 'integration.symmy.api.symmy-route-context';
 const symmySyncAdmissionReadKey = 'integration.symmy.api.symmy-sync-admission';
+/** The copy into the shop reads these under the company's products read route, beside its prices and stock. */
+const symmySalesTermsReadKey = 'integration.symmy.api.symmy-variant-sales-terms';
 const routeScopeOperations = (destination: InstalledContract, route: Route, facts: RouteScopeFacts) => {
   if (destination.deployment.appId === symmyAudience) {
     if (facts.sourcePurpose === 'admit') {
@@ -344,7 +346,12 @@ const routeScopeOperations = (destination: InstalledContract, route: Route, fact
       ];
     }
     return (destination.manifest.publicSurface.operationContracts ?? []).flatMap((operation) =>
-      operation.entrypoint.entrypointKey === symmyRouteReadKey && operation.entrypoint.access === 'read'
+      (operation.entrypoint.entrypointKey === symmyRouteReadKey ||
+        (facts.routeKey === 'adminProducts' &&
+          route.legalEntityId !== undefined &&
+          operation.entrypoint.entrypointKey === symmySalesTermsReadKey &&
+          operation.schemaVersion === '1')) &&
+      operation.entrypoint.access === 'read'
         ? [{ entrypointKey: operation.entrypoint.entrypointKey, schemaVersion: operation.schemaVersion }]
         : [],
     );
