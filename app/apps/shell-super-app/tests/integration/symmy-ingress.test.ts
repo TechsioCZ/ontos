@@ -19,6 +19,7 @@ import {
   SymmyItemOutcomeSchema,
   symmyRefusedItems,
 } from '@app/shared-contracts/symmy';
+import { problemDetailsContentType } from '@app/shared-contracts/problem-details';
 import type { SymmyItemOutcome, SymmyPartRefusal } from '@app/shared-contracts/symmy';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { DEFAULT_DATA_BATCH_ENDPOINT } from '@modern-js/bff-effect/data-platform';
@@ -4486,9 +4487,22 @@ it.effect(
         ],
         sourceEntityKind: 'CUSTOMER',
       };
+      let refused = false;
       const ownerFetch: typeof fetch = async (input, init) => {
         const path = new URL(new Request(input, init).url).pathname;
         paths.push(path);
+        if (refused && path.endsWith('/reads/customer-profile-export-page')) {
+          return Response.json(
+            {
+              _tag: 'CustomerProfileExportPageForbiddenProblem',
+              detail: 'Synthetic owner detail',
+              status: 403,
+              title: 'Forbidden',
+              type: 'https://ontos.dev/problems/forbidden',
+            },
+            { headers: { 'content-type': problemDetailsContentType }, status: 403 },
+          );
+        }
         return Response.json(
           path.endsWith('/reads/symmy-route-context') ? route : { ...exported, profileExportValidUntil: null },
         );
@@ -4524,6 +4538,17 @@ it.effect(
         `${releasePath}/reads/symmy-route-context`,
         '/module-api/commerce-customer-context/fixture-build/commerce-customer-context-api/reads/customer-profile-export-page',
       ]);
+      refused = true;
+      const denied = yield* Effect.promise(() =>
+        server.request(SYMMY_ROUTES.adminCustomerExport.path, { headers: { 'x-api-key': validKey }, method: 'GET' }),
+      );
+      expect(denied.status).toBe(403);
+      expect(yield* Effect.promise(() => denied.json())).toMatchObject({
+        detail:
+          'The customer export is not enabled for this account. An operator must enable it; a retry does not help.',
+        reason: 'customer_export_not_enabled',
+        status: 403,
+      });
     }),
 );
 

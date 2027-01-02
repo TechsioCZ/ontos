@@ -3,14 +3,22 @@ import { Deferred, Effect, Fiber, Option, Redacted, Schema, Struct } from 'effec
 import { TestClock } from 'effect/testing';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
-import { CustomerProfileExportPageResponseSchema } from '@app/commerce-customer-context/api/customer-profile-export-page';
+import {
+  CustomerProfileExportPageForbiddenProblemSchema,
+  CustomerProfileExportPageResponseSchema,
+  CustomerProfileExportPageUnavailableProblemSchema,
+} from '@app/commerce-customer-context/api/customer-profile-export-page';
 import { CustomerProfileSourcePageUnavailableProblemSchema } from '@app/commerce-customer-context/api/customer-profile-source-page';
 import { projectSymmyCustomerExport } from '../../api/symmy/customer-export-projections.ts';
 import type { SymmySourceReadScope } from '../../api/symmy/source-read-projections.ts';
 import type { SymmyIngressAdmission } from '../../api/symmy/transport.ts';
 import { SymmyRouteContextResponseSchema } from '@app/symmy-integration/api/symmy-route-context';
 import { GatewayForbiddenProblemSchema } from '@app/shared-contracts';
-import { symmyCustomerExportReadOptions, SymmyUnavailableProblemSchema } from '../../api/symmy/contract.ts';
+import {
+  symmyCustomerExportNotEnabledProblem,
+  symmyCustomerExportReadOptions,
+  SymmyUnavailableProblemSchema,
+} from '../../api/symmy/contract.ts';
 import { SymmyCustomerExportResponseSchema } from '../../api/symmy/customer-export-public-contract.ts';
 import { problemDetailsContentType } from '@app/shared-contracts/problem-details';
 
@@ -347,6 +355,47 @@ it.effect(
       expect(current.routes).toEqual(['adminCustomers', 'adminCustomerExport']);
       expect(current.selected()).toBe('adminCustomerExport');
     }),
+);
+const failExportWith = (problem: Schema.Json, status: number) => {
+  const current = fixture({});
+  return projectSymmyCustomerExport(scope, {}, current.admission, Effect.succeed('synthetic-export-refusal')).pipe(
+    Effect.provideService(FetchHttpClient.Fetch, () =>
+      Promise.resolve(Response.json(problem, { headers: { 'content-type': problemDetailsContentType }, status })),
+    ),
+    Effect.flip,
+  );
+};
+it.effect('answers a missing authority as a clear refusal and a real owner outage as retryable', () =>
+  Effect.gen(function* refusalOrOutage() {
+    const refused = yield* failExportWith(
+      yield* Schema.encodeEffect(CustomerProfileExportPageForbiddenProblemSchema)(
+        CustomerProfileExportPageForbiddenProblemSchema.make({
+          detail: 'Synthetic owner detail that must not reach the caller',
+          status: 403,
+          title: 'Forbidden',
+          type: 'https://ontos.dev/problems/forbidden',
+        }),
+      ),
+      403,
+    );
+    expect(refused).toEqual(symmyCustomerExportNotEnabledProblem);
+    expect(refused).toMatchObject({ reason: 'customer_export_not_enabled', status: 403 });
+    expect(refused).not.toHaveProperty('retryable');
+    const outage = yield* failExportWith(
+      yield* Schema.encodeEffect(CustomerProfileExportPageUnavailableProblemSchema)(
+        CustomerProfileExportPageUnavailableProblemSchema.make({
+          detail: 'Synthetic owner outage',
+          retryable: true,
+          status: 503,
+          title: 'Unavailable',
+          type: 'https://ontos.dev/problems/unavailable',
+        }),
+      ),
+      503,
+    );
+    expect(Schema.is(SymmyUnavailableProblemSchema)(outage)).toBe(true);
+    expect(outage).toMatchObject({ retryable: true, status: 503 });
+  }),
 );
 it.effect('interruption while old-source assertion is pending restores the export scope before completing', () =>
   Effect.gen(function* interruptedSourceScope() {

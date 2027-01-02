@@ -1258,7 +1258,11 @@ export const evaluateSourceProcessingEligibility = Effect.fn('Privacy.evaluateSo
     const notEvaluated = (
       reason: 'AUTHORITY_NOT_CURRENT' | 'PROCESSING_NOT_ALLOWED',
       cause: SourceProcessingNotEvaluatedCause,
-    ) => (nativeExport ? Effect.fail(unavailable()) : Effect.succeed(denied(reason, cause)));
+    ) =>
+      // No current authority for the export is a decision, answered as such. Any other gap of a native export stays unavailable.
+      nativeExport && cause !== 'NO_CONTEXT' && cause !== 'CONTEXT_NOT_CURRENT'
+        ? Effect.fail(unavailable())
+        : Effect.succeed(denied(reason, cause));
     const callerContexts = services.contexts.filter(
       (context) =>
         context.tenantId === scope.tenantId &&

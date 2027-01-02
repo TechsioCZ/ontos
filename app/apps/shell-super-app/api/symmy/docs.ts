@@ -483,7 +483,7 @@ const testProductName = 'Šroub s půlkulatou hlavou M6×20';
 export const symmyDocumentedRoutes = {
   adminCustomerExport: {
     description: `Export eligible native customers of the selected company, including completed shop registrations and imports.
-Requires the dedicated company customer-export receiver and current PROFILE_EXPORT Privacy authority for the original integration, actual Party, recipient and use. Missing or indeterminate authority is unavailable, not an empty customer list.
+Requires the dedicated company customer-export receiver and current PROFILE_EXPORT Privacy authority for the original integration, actual Party, recipient and use. Without a current authority the answer is \`403\` with \`reason: customer_export_not_enabled\`: an operator must enable the export, a retry does not help. Only an authority that cannot be read now answers \`503\`; neither is ever an empty customer list.
 
 Only active profiles, unarchived canonical Parties and a currently valid company CUSTOMER role are eligible. Current effective Privacy Activity category/content-scope coverage selects PERSON_NAME, ORGANIZATION_NAME, EMAIL and PHONE independently before any value query: name-only coverage does not read contacts. Addresses, identifiers and bank data are not included.
 

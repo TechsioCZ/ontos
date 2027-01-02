@@ -36,6 +36,7 @@ import { evaluateNativeOrganizationProfileExport } from '../../src/services/orga
 import type { OrganizationBusinessApplicabilityServices } from '../../src/services/organization-business-applicability.service.ts';
 import { makeOrganizationBusinessApplicabilityFixture } from '../support/organization-business-applicability.fixture.ts';
 import { NativeOrganizationProfileExportIntentSchema } from '../../shared/apis/organization-business-applicability.ts';
+import { PrivacyOperationPersistenceError } from '../../src/persistence/privacy-operation-persistence-error.ts';
 import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
@@ -56,6 +57,11 @@ const request = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchem
   source: null,
   target: { kind: 'PARTY', resourceId: 'synthetic-local-party' },
 });
+const authorityMissing = {
+  evaluatedAt: fixture.evaluatedAt,
+  outcome: 'DENIED',
+  reason: 'AUTHORITY_NOT_CURRENT',
+};
 const nativeScope = (
   actorAppId = 'party-registry',
   payload: Schema.Json = request,
@@ -228,38 +234,58 @@ it.layer(NodeCrypto.layer)('finite native company customer export Privacy', (sui
           ).toBe(false);
         }
         const wrongReceiverBinding = { ...context, principalId: receiverId };
-        const refused = yield* Effect.flip(
-          evaluateSourceProcessingEligibility(
-            request,
-            nativeScope(),
-            { ...services(), contexts: [wrongReceiverBinding] },
-            fixture.evaluatedAt,
-          ),
+        const refused = yield* evaluateSourceProcessingEligibility(
+          request,
+          nativeScope(),
+          { ...services(), contexts: [wrongReceiverBinding] },
+          fixture.evaluatedAt,
         );
-        expect(Schema.is(ReadHandlerUnavailable)(refused)).toBe(true);
-        const wrongParty = yield* Effect.flip(
-          evaluateSourceProcessingEligibility(
-            { ...request, target: { kind: 'PARTY', resourceId: 'someone-else' } },
-            nativeScope(),
+        expect(refused).toEqual(authorityMissing);
+        const otherParty = yield* Schema.decodeUnknownEffect(SourceProcessingEligibilityRequestSchema)({
+          ...request,
+          target: { kind: 'PARTY', resourceId: 'someone-else' },
+        });
+        expect(
+          yield* evaluateSourceProcessingEligibility(
+            otherParty,
+            nativeScope('party-registry', otherParty),
             services(),
             fixture.evaluatedAt,
           ),
+        ).toEqual(authorityMissing);
+        const wrongParty = yield* Effect.flip(
+          evaluateSourceProcessingEligibility(otherParty, nativeScope(), services(), fixture.evaluatedAt),
         );
         expect(Schema.is(ReadHandlerUnavailable)(wrongParty)).toBe(true);
       }),
   );
   suite.effect(
-    'absent, expired, ambiguous, revoked or incomplete authority is unavailable, not an empty eligible page',
+    'absent or expired authority is a refusal; ambiguous, unreadable or incomplete authority is unavailable',
     () =>
       Effect.gen(function* currentAuthority() {
-        for (const contexts of [[], [context, context], [{ ...context, validUntil: fixture.from }]]) {
-          const failure = yield* Effect.flip(
-            evaluateSourceProcessingEligibility(
+        for (const contexts of [[], [{ ...context, validUntil: fixture.from }]]) {
+          expect(
+            yield* evaluateSourceProcessingEligibility(
               request,
               nativeScope(),
               { ...services(), contexts },
               fixture.evaluatedAt,
             ),
+          ).toEqual(authorityMissing);
+        }
+        const unreadable = new PrivacyOperationPersistenceError({
+          code: 'privacy_operation_persistence_unavailable',
+          reason: 'Synthetic owner outage',
+        });
+        for (const current of [
+          { ...services(), contexts: [context, context] },
+          {
+            ...services(),
+            repository: { ...services().repository, listApplicabilityDecisions: () => Effect.fail(unreadable) },
+          },
+        ]) {
+          const failure = yield* Effect.flip(
+            evaluateSourceProcessingEligibility(request, nativeScope(), current, fixture.evaluatedAt),
           );
           expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
         }
@@ -515,7 +541,7 @@ it.layer(NodeCrypto.layer)('native name-only organization export authority', (su
       }),
   );
   suite.effect(
-    'missing, ambiguous, stale, foreign-company/type/recipient authority is unavailable, never an empty page',
+    'missing or ended authority is a refusal; ambiguous or foreign authority is unavailable, never an empty page',
     () =>
       Effect.gen(function* authorityFailures() {
         const { businessServices, org, publication, run } = yield* makeNativeOrganization();
@@ -525,11 +551,16 @@ it.layer(NodeCrypto.layer)('native name-only organization export authority', (su
         };
         for (const contexts of [
           [],
-          [org.context, org.context],
           [{ ...org.context, validUntil: org.evaluatedAt }],
           [{ ...org.context, principalId: receiverId }],
-          [changedRecipient],
         ]) {
+          expect(yield* run({ ...businessServices, contexts })).toEqual({
+            evaluatedAt: org.evaluatedAt,
+            outcome: 'DENIED',
+            reason: 'AUTHORITY_NOT_CURRENT',
+          });
+        }
+        for (const contexts of [[org.context, org.context], [changedRecipient]]) {
           expect(Schema.is(ReadHandlerUnavailable)(yield* Effect.flip(run({ ...businessServices, contexts })))).toBe(
             true,
           );
