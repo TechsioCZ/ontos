@@ -253,7 +253,7 @@ it("does not undo a quantity edit batched with a quote completion", async () => 
   expect(result.current.canContinue).toBe(false);
 });
 
-it("keeps the price from before the first rise until the shopper changes the cart", async () => {
+it("keeps the price shown before the latest change until the shopper changes the cart", async () => {
   const first = { ...guest, priceExcludingVatMinor: 240, priceMinor: 290 };
   const next = { ...guest, priceExcludingVatMinor: 250, priceMinor: 303 };
   quotes(changed(cartOf(first)), changed(cartOf(next)));
@@ -262,7 +262,7 @@ it("keeps the price from before the first rise until the shopper changes the car
   await focus();
   expect([before(), result.current.cart.lines[0].priceMinor]).toEqual([242, 290]);
   await focus();
-  expect([before(), result.current.cart.lines[0].priceMinor]).toEqual([242, 303]);
+  expect([before(), result.current.cart.lines[0].priceMinor]).toEqual([290, 303]);
   act(() => result.current.dispatch({ ...guest, quantity: 41, type: "set-quantity" }));
   expect(before()).toBeUndefined();
 });

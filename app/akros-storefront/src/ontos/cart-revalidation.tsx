@@ -15,7 +15,7 @@ import {
   useCheckoutDeliveryId,
   useCheckoutPaymentMethodId,
 } from "@/features/checkout/checkout-provider";
-import { cartLineKey } from "@/features/cart/cart-state";
+import { cartLineKey, getLineTotal } from "@/features/cart/cart-state";
 import type { CartLine, CartState } from "@/features/cart/cart-state";
 import { useDictionary, useStorePathname } from "./market-context";
 import { marketRequestHeaders } from "./market-locale";
@@ -42,7 +42,7 @@ export interface CartQuoteState {
    */
   lastQuote: Quote | null;
   lineIssues: (productId: string, variantId?: string) => QuoteLineIssue[];
-  /** The line with the price it had when the shopper last changed the cart, before checks brought the current ones. */
+  /** The line as shown before a check last changed its amount, until the shopper changes the cart. */
   previousLine: (line: CartLine) => CartLine | undefined;
   quote: Quote | null;
   /** Shows a quote the order check read itself (for example new prices). */
@@ -90,6 +90,18 @@ const refreshSalesLimits = (cart: CartState, quote: Quote): CartState => {
     }),
   };
 };
+
+const findLine = (lines: CartLine[], line: CartLine) =>
+  lines.find((candidate) => cartLineKey(candidate) === cartLineKey(line));
+
+/** Each line as it was shown before its amount last changed: a check that changes no amount keeps what it was. */
+const previousLines = (shown: CartLine[], previous: CartLine[], next: CartLine[]) =>
+  shown.map((line) => {
+    const current = findLine(next, line);
+    return current !== undefined && getLineTotal(current) === getLineTotal(line)
+      ? (findLine(previous, line) ?? line)
+      : line;
+  });
 
 const CartQuoteContext = createContext<CartQuoteState | null>(null);
 
@@ -188,8 +200,8 @@ interface QuoteSnapshot {
   /** The current scope is waiting for its quote: one is in flight, or due as soon as the tab is visible. */
   checking: boolean;
   error: string;
-  /** `cart` as the latest check left it, `previous` as the shopper did. */
-  prices: { cart: CartState; previous: CartState } | null;
+  /** `cart` as the latest check left it, `previous` with each line as shown before its amount last changed. */
+  prices: { cart: CartState; previous: CartLine[] } | null;
   receive?: ReceiveCartQuote;
   verified: VerifiedQuote | null;
 }
@@ -376,7 +388,14 @@ const createQuoteStore = (held?: Pick<QuoteSnapshot, "prices" | "verified">) => 
   const keepPrevious = (cart: CartState, nextCart: CartState) => {
     const { prices } = snapshot;
     update({
-      prices: { cart: nextCart, previous: prices?.cart === cart ? prices.previous : cart },
+      prices: {
+        cart: nextCart,
+        previous: previousLines(
+          cart.lines,
+          prices?.cart === cart ? prices.previous : [],
+          nextCart.lines,
+        ),
+      },
     });
   };
   /** The latest check confirmed exactly this scope for this session: none is pending and none failed since. */
@@ -494,10 +513,7 @@ const useCartQuoteValue = (): CartQuoteState => {
           issue.productId === productId &&
           (issue.variantId ?? undefined) === (variantId ?? undefined),
       ),
-    previousLine: (line) =>
-      prices?.cart === cart
-        ? prices.previous.lines.find((candidate) => cartLineKey(candidate) === cartLineKey(line))
-        : undefined,
+    previousLine: (line) => (prices?.cart === cart ? findLine(prices.previous, line) : undefined),
     quote,
     receive: (scope, answer) => receive?.(scope, answer),
     // A retry starts a new subscription but retains any still-fresh verification.

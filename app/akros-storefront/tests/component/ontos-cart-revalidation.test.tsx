@@ -671,3 +671,55 @@ it("does not call a lower quantity's own tier a price rise", async () => {
   expect(shownCart().lines[0].quantity).toBe(999);
   expect(rises()).toEqual([]);
 });
+
+const untaxed = (amount: number) =>
+  cartOf({
+    ...washer,
+    priceExcludingVatMinor: amount,
+    priceMinor: amount,
+    quantity: 100,
+    vatRate: 0,
+  });
+it.each([
+  { name: "a fall and a smaller rise", notices: [[], ["80,00", "90,00"]], prices: [80, 90] },
+  { name: "a rise and a smaller fall", notices: [["100,00", "120,00"], []], prices: [120, 110] },
+  {
+    name: "two rises",
+    notices: [
+      ["100,00", "120,00"],
+      ["120,00", "130,00"],
+    ],
+    prices: [120, 130],
+  },
+])("compares each check with the amount shown before it: $name", async ({ notices, prices }) => {
+  const expected = notices.map(([from, to]) =>
+    from === undefined ? [] : [`Cena se zvýšila z ${from} Kč na ${to} Kč za 100 ks.`],
+  );
+  await openCart(
+    untaxed(100),
+    prices.map((amount) => () => repriced(untaxed(amount))),
+  );
+  expect(rises()).toEqual(expected[0]);
+  await refocus();
+  expect(getCartSubtotal(shownCart())).toBe(prices[1] * 100);
+  expect(rises()).toEqual(expected[1]);
+  // A check that changes nothing keeps what the last change said.
+  await refocus();
+  expect(rises()).toEqual(expected[1]);
+});
+
+it("tells a company the rise of the net unit price its line shows", async () => {
+  const company = {
+    ...washer,
+    priceExcludingVatMinor: 1000,
+    priceMinor: 1210,
+    quantity: 20,
+    yourPrice: true as const,
+  };
+  await openCart(
+    cartOf(company),
+    [() => repriced(cartOf({ ...company, priceExcludingVatMinor: 1200, priceMinor: 1452 }))],
+    { ...testMarket, brand: "akros", business: true },
+  );
+  expect(rises()).toEqual(["Cena se zvýšila z 10,00 Kč na 12,00 Kč bez DPH za 1 ks."]);
+});

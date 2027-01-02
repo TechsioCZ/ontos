@@ -157,7 +157,8 @@ so the browser never computes VAT. A blocked line names product and variant and 
 instead of „Skladem“; every continue/confirm action stays disabled (with the reason) until the quote
 succeeds. A failed quote shows an error with **Zkusit znovu**. Current prices
 and totals are applied at once. Only a line the shop made more expensive says so, under its name:
-old and new amount for its quantity, until the customer changes the cart, orders or leaves it.
+old and new net unit price where the line shows one, else the amount for its quantity, until a later
+check changes the price again or the customer changes the cart, orders or leaves it.
 An order is never sent at another price than the one shown: a change found at submit refreshes the
 summary and the customer submits again.
 
