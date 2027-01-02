@@ -139,7 +139,7 @@ describe("market routing proxy", () => {
     });
 
     it("answers 410 for an old address nothing replaced", async () => {
-      const response = await run("/paletovy-ram");
+      const response = await run("/drzaky");
       expect(response.status).toBe(410);
       expect(response.headers.get("location")).toBeNull();
       expect(await response.text()).toContain("Stránka už neexistuje");
@@ -197,11 +197,11 @@ describe("market routing proxy", () => {
     });
 
     it.each([
-      "https://www.akros.cz/paletovy-ram",
-      "https://www.akros.cz/paletovy-ram/",
-      "https://akros.cz/paletovy-ram/",
-      "https://b2b.akros.cz/paletovy-ram",
-      "https://b2b.akros.cz/paletovy-ram/",
+      "https://www.akros.cz/drzaky",
+      "https://www.akros.cz/drzaky/",
+      "https://akros.cz/drzaky/",
+      "https://b2b.akros.cz/drzaky",
+      "https://b2b.akros.cz/drzaky/",
     ])("answers 410 at once on %s, an old address nothing replaced", async (address) => {
       const response = await run(address);
       expect(response.status).toBe(410);

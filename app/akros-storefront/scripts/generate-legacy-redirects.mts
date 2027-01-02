@@ -50,7 +50,6 @@ const PAGES = new Map(
     "/kategorie/rouna-brusna-a-lestici": ["rouna-cistici-nebrusne"],
     "/kategorie/zavitove-vruty": ["zavitove-vruty-category-3656", "an-9803", "a-2-category-3658"],
     "/kontakty": ["potrebujete-poradit", "prime-kontakty"],
-    "/motivation-sold-out": ["motivation_sold_out"],
     "/moznosti-vyroby": [
       "bysprint",
       "cenik-rezani",

@@ -107,9 +107,3 @@ it.effect('leaves an empty table cell out and keeps the values of its row in the
     expect(rows?.[1]?.cells['c1']).toEqual([{ text: 'A1, A2', type: 'text' }]);
   }),
 );
-
-it.effect('publishes an information page the old shop left empty as its title alone', () =>
-  Effect.gen(function* emptyPage() {
-    expect(yield* legacyPage('kariera')).toMatchObject({ blocks: [], title: 'Kariéra' });
-  }),
-);
