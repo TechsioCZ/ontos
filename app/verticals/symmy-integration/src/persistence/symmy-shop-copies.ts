@@ -69,8 +69,8 @@ const UNFINISHED_AGAIN = sql`case when asked_at > clock_timestamp() - interval '
  * record that is not due yet stays: an open call, or one that ended without an answer, may still commit.
  */
 const IS_ACCEPTED = sql`e.outcome->>'status' in ('accepted_change', 'accepted_no_change', 'duplicate')`;
-/** The most stock records one read asks Inventory's answers of. */
-const DUE_STOCK = 100;
+/** The most stock records one read asks Inventory's answers of: half are the newest, half wait the longest. */
+const HALF_OF_STOCK = 50;
 
 /** What a change in Pricing or an import made due, or a copy that failed. The rest is only checked. */
 const isChange = sql`(not check_only and num_nonnulls(job_id, catalog_product_id, codes) > 0)`;
@@ -100,7 +100,8 @@ interface StockCall {
 const ANSWERED: ReadonlySet<string> = new Set(['failed', 'rejected', 'replayed', 'succeeded']);
 
 /**
- * The oldest due stock, by whether Inventory answered for it. A stock import is recorded when it is admitted, before
+ * The due stock, by whether Inventory answered for it: what was asked last and what waits the longest, so a new count
+ * reaches the shop within a run or two whatever backlog there is, and the backlog still moves. A stock import is recorded when it is admitted, before
  * Inventory is asked; copied before the answer, its record would go with the old stock. Without an answer it waits as
  * long as a call can last, and is then copied as Inventory has it. An import sent again records its stock again.
  */
@@ -118,13 +119,16 @@ export const readDueStock = Effect.fn('SymmyShopCopies.dueStock')(function* dueS
     principalId: sql<string | null>`stock.principal_id`,
     requestHash: sql<string | null>`stock.request_hash`,
   }).from(sql`(
-      with waiting as materialized (
-        select copy_id, asked_effect_id as effect_id, admission_id, created_at, retry_at,
+      with due as (
+        select copy_id, asked_effect_id as effect_id, admission_id, asked_at, retry_at,
           asked_at <= clock_timestamp() - ${LONGEST_IMPORT} as overdue
         from symmy_integration.shop_copies
         where ${ownedBy(scope)}
           and asked_at is not null and state = 'due' and retry_at <= clock_timestamp()
-        order by retry_at, copy_id limit ${DUE_STOCK}
+      ), waiting as materialized (
+        (select * from due order by asked_at desc, copy_id limit ${HALF_OF_STOCK})
+        union
+        (select * from due order by retry_at, copy_id limit ${HALF_OF_STOCK})
       ), asked as (
         select a.admission_id, effect
         from (select distinct admission_id from waiting) w
