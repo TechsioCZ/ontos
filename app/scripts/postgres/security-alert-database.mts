@@ -1,6 +1,6 @@
 import { Config, Effect, Layer, Redacted, Schema } from 'effect';
 
-import { SecurityAlertDatabaseLive } from '../../apps/shell-super-app/api/auth/security-alerts/database.ts';
+import { SecurityAlertDatabaseLive } from '../../apps/shell-super-app/api/auth/security-alerts/db/database.ts';
 import { SECURITY_ALERT_IDENTITY } from '../../apps/shell-super-app/api/auth/security-alerts/login.ts';
 import { CoreDatabaseLive } from '../../packages/core-runtime/src/db/client.ts';
 import { DatabaseConfig } from '../../packages/core-runtime/src/db/config.ts';

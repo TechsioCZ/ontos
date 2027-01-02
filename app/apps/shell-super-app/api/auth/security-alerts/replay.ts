@@ -1,11 +1,11 @@
 import { Array as Arr, DateTime, Duration, Effect } from 'effect';
 
 import type { SecurityAlertDelivery, SecurityAlertThresholds } from './configuration.ts';
-import { readAccountNames } from './evidence.ts';
-import type { SecurityRange } from './evidence.ts';
+import { readAccountNames } from './db/evidence.ts';
+import type { SecurityRange } from './db/evidence.ts';
 import { SEVERITY_RANK } from './finding.ts';
 import type { SecurityAlertSeverity, SecurityFinding } from './finding.ts';
-import { isCovered, nextEmailAt } from './store.ts';
+import { isCovered, nextEmailAt } from './db/store.ts';
 import { findSuspicions } from './worker.ts';
 
 const DAY = Duration.toMillis('1 day');

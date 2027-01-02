@@ -1,14 +1,14 @@
 import { Clock, Duration, Effect, Option, Ref } from 'effect';
 
 import type { SecurityAlertDelivery, SecurityAlertThresholds } from './configuration.ts';
-import { describeFindings, observeSecurity, readAccountNames } from './evidence.ts';
-import type { SecurityRange } from './evidence.ts';
+import { describeFindings, observeSecurity, readAccountNames } from './db/evidence.ts';
+import type { SecurityRange } from './db/evidence.ts';
 import { SecurityAlertMailer } from './mailer.ts';
 import { accountsIn, securityAlertMessage } from './message.ts';
 import { SecurityAlertNotSent } from './not-sent-error.ts';
 import { judgeSecurity } from './rules.ts';
-import { claimEmail, confirmEmail, raiseAlerts, withholdAlerts } from './store.ts';
-import type { ClaimedEmail } from './store.ts';
+import { claimEmail, confirmEmail, raiseAlerts, withholdAlerts } from './db/store.ts';
+import type { ClaimedEmail } from './db/store.ts';
 
 /** What looked wrong in one range. The live worker and the dry run share it, and it writes nothing. */
 export const findSuspicions = Effect.fn('SecurityAlerts.find')(function* find(

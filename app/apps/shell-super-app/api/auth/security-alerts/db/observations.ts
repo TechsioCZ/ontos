@@ -1,4 +1,4 @@
-import type { staffSecurityEvents } from '../db/schema.ts';
+import type { staffSecurityEvents } from '../../db/schema.ts';
 
 /** One browser as its evidence describes it. The client states all of it, so it supports a suspicion and proves none. */
 export interface SeenClient {

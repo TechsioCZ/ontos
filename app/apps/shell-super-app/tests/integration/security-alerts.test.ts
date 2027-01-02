@@ -25,12 +25,12 @@ import { account, securityAlerts, staffSecurityEvents, user } from '../../api/au
 import { auditStaffSignIn } from '../../api/auth/db/staff-security-events.ts';
 import { InvalidCredentialsError } from '../../api/auth/errors.ts';
 import type { securityAlertThresholds } from '../../api/auth/security-alerts/configuration.ts';
-import { SecurityAlertDatabase } from '../../api/auth/security-alerts/database.ts';
+import { SecurityAlertDatabase } from '../../api/auth/security-alerts/db/database.ts';
 import { SECURITY_ALERT_IDENTITY } from '../../api/auth/security-alerts/login.ts';
 import { SecurityAlertMailer, securityAlertRecipient } from '../../api/auth/security-alerts/mailer.ts';
 import type { SecurityAlertMessage } from '../../api/auth/security-alerts/mailer.ts';
 import { SecurityAlertNotSent } from '../../api/auth/security-alerts/not-sent-error.ts';
-import type { SeenClient } from '../../api/auth/security-alerts/observations.ts';
+import type { SeenClient } from '../../api/auth/security-alerts/db/observations.ts';
 import { replayLines, replaySecurityAlerts } from '../../api/auth/security-alerts/replay.ts';
 import { findSuspicions, runSecurityAlerts } from '../../api/auth/security-alerts/worker.ts';
 import { SecurityAlertDatabaseOnOwnLoginLive } from '../../../../scripts/postgres/security-alert-database.mts';

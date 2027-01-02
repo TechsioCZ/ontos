@@ -2,10 +2,10 @@ import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { Array as Arr, Duration, Effect, Predicate } from 'effect';
 
-import type { SecurityAlertThresholds } from './configuration.ts';
+import type { SecurityAlertThresholds } from '../configuration.ts';
 import { SecurityAlertDatabase } from './database.ts';
 import type { SecurityAlertExecutor } from './database.ts';
-import type { SecurityFinding } from './finding.ts';
+import type { SecurityFinding } from '../finding.ts';
 import type {
   CustomerReads,
   KnownClient,
@@ -15,8 +15,8 @@ import type {
   SessionClient,
   TrailEvent,
 } from './observations.ts';
-import { SECURITY_RULE_LOOKBACK } from './rules.ts';
-import { staffSecurityEvents, user } from '../db/schema.ts';
+import { SECURITY_RULE_LOOKBACK } from '../rules.ts';
+import { staffSecurityEvents, user } from '../../db/schema.ts';
 
 type SecurityEvidenceReader = Pick<SecurityAlertExecutor, 'execute'>;
 

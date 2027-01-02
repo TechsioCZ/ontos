@@ -2,12 +2,12 @@ import { and, asc, desc, eq, gt, gte, inArray, isNotNull, lte, sql } from 'drizz
 import { Array as Arr, DateTime, Duration, Effect, Option } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
-import type { SecurityAlertDelivery } from './configuration.ts';
+import type { SecurityAlertDelivery } from '../configuration.ts';
 import { SecurityAlertDatabase } from './database.ts';
 import type { SecurityAlertExecutor } from './database.ts';
-import { coveredMillis, SECURITY_ALERT_SEVERITIES, SEVERITY_RANK } from './finding.ts';
-import type { SecurityAlertSeverity, SecurityFinding } from './finding.ts';
-import { securityAlerts } from '../db/schema.ts';
+import { coveredMillis, SECURITY_ALERT_SEVERITIES, SEVERITY_RANK } from '../finding.ts';
+import type { SecurityAlertSeverity, SecurityFinding } from '../finding.ts';
+import { securityAlerts } from '../../db/schema.ts';
 
 type Transaction = Parameters<Parameters<SecurityAlertExecutor['transaction']>[0]>[0];
 export type SecurityAlert = typeof securityAlerts.$inferSelect;

@@ -8,7 +8,7 @@ export type SecurityAlertExecutor = (typeof CoreDatabase)['Service']['executor']
  * same process can be handed this login, nor the alert worker another one.
  */
 export class SecurityAlertDatabase extends Context.Service<SecurityAlertDatabase, SecurityAlertExecutor>()(
-  '@app/shell-super-app/api/auth/security-alerts/database/SecurityAlertDatabase',
+  '@app/shell-super-app/api/auth/security-alerts/db/database/SecurityAlertDatabase',
 ) {}
 
 /** The composition root provides a database on the login of `SECURITY_ALERT_WORKER_IDENTITY`. */

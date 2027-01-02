@@ -4,7 +4,7 @@ import type { SecurityAlertDetails, SecurityAlertRule } from './finding.ts';
 import { SEVERITY_RANK } from './finding.ts';
 import type { SecurityAlertMessage } from './mailer.ts';
 import { browserFamily } from './rules.ts';
-import type { ClaimedEmail, SecurityAlert } from './store.ts';
+import type { ClaimedEmail, SecurityAlert } from './db/store.ts';
 
 /** Names the accounts an e-mail mentions; a deleted account is not among them. */
 type AccountNames = ReadonlyMap<string, string>;

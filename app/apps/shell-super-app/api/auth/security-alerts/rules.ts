@@ -9,7 +9,7 @@ import type {
   SeenClient,
   SessionClient,
   TrailEvent,
-} from './observations.ts';
+} from './db/observations.ts';
 
 const MINUTE = Duration.toMillis('1 minute');
 const HOUR = Duration.toMillis('1 hour');
