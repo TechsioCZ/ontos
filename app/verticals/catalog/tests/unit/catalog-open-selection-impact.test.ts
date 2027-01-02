@@ -338,7 +338,7 @@ it.effect('does not release Catalog evidence on an unavailable Cart material has
     expect((yield* verifyCartPopulation(response, tenantId)).revisionToken).toBe(response.revisionToken);
     for (const host of [
       webCryptoDigestFixture(() => Promise.reject(new Error('private digest failure'))),
-      webCryptoDigestFixture(() => Promise.withResolvers<ArrayBuffer>().promise),
+      webCryptoDigestFixture(),
     ]) {
       const fiber = yield* verifyCartPopulation(response, tenantId).pipe(
         Effect.provideContext(yield* Layer.build(WebCrypto.layer(host))),

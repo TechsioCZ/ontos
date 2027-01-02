@@ -3,10 +3,7 @@ import { Effect, Order, Predicate, Redacted, Result, Schema } from 'effect';
 import { moduleReleaseWorkerName } from '../http/module-release-identity.ts';
 import { ApplicationCompositionBackendSchema, isLoopbackHostname } from './application-composition-backend.ts';
 import type { ApplicationCompositionBackend } from './application-composition-backend.ts';
-import {
-  ONTOS_APPLICATION_COMPOSITION_MAX_MODULES,
-  ONTOS_APPLICATION_COMPOSITION_VALIDATION_TIMEOUT_MS,
-} from './application-composition-limits.ts';
+import { ONTOS_APPLICATION_COMPOSITION_MAX_MODULES } from './application-composition-limits.ts';
 import { OntosComponentContractSchema, OntosDeploymentIdentitySchema, OntosModuleIdSchema } from './manifest.ts';
 
 import {
@@ -28,7 +25,6 @@ export {
   ONTOS_APPLICATION_COMPOSITION_MAX_BYTES,
   ONTOS_APPLICATION_COMPOSITION_MAX_CONTRACT_BYTES,
   ONTOS_APPLICATION_COMPOSITION_MAX_MODULES,
-  ONTOS_APPLICATION_COMPOSITION_VALIDATION_TIMEOUT_MS,
 } from './application-composition-limits.ts';
 
 /** Versioned Shell contribution ABI that Core defines and every deployed Shell reports at runtime. */
@@ -446,15 +442,6 @@ const assertObservedBackend = Effect.fnUntraced(function* checkBackend(
             reason: `module ${module.moduleId} backend release identity could not be verified`,
           }),
       ),
-      Effect.timeoutOrElse({
-        duration: ONTOS_APPLICATION_COMPOSITION_VALIDATION_TIMEOUT_MS,
-        orElse: () =>
-          Effect.fail(
-            new ApplicationCompositionValidationError({
-              reason: 'backend placement validation exceeded its time budget',
-            }),
-          ),
-      }),
     );
     if (module.backend.workerName !== workerName) {
       return yield* new ApplicationCompositionValidationError({

@@ -142,7 +142,7 @@ const samePurchase = Schema.toEquivalence(PromotionPurchaseSchema);
 const sha256Hex = Effect.fn('PromotionEvaluation.sha256')(function* hash(encoded: string, unavailableReason: string) {
   const host = yield* WebCrypto.WebCrypto;
   return Hex.encode(
-    yield* sha256Bytes(host, new TextEncoder().encode(encoded), '5 seconds').pipe(
+    yield* sha256Bytes(host, new TextEncoder().encode(encoded)).pipe(
       Effect.catchTag('PlatformError', () => Effect.fail(failure('UNAVAILABLE', unavailableReason))),
     ),
   );

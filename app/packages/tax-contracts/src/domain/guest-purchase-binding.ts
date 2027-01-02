@@ -8,7 +8,7 @@
  * from the same verified session; TAX derives it again and compares, so the reference alone proves nothing.
  */
 import { sha256Bytes } from '@app/core-runtime/crypto/sha256';
-import { Duration, Effect, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 
 import { GUEST_PURCHASE_REF_PREFIX, GuestPurchaseRefSchema } from './tax-kernel/purchase-binding.ts';
 import type { GuestPurchaseRef } from './tax-kernel/purchase-binding.ts';
@@ -38,6 +38,6 @@ const hex = (bytes: Uint8Array): string => Array.from(bytes, (value) => value.to
 /** TAX's reference of the Guest purchase of a verified Guest session in its Tenant and Selling Legal Entity. */
 export const guestPurchaseRefOf = ({ guestSessionRef, sellingLegalEntityRef, tenantId }: GuestPurchaseMaterial) =>
   encodeMaterial([DERIVATION_VERSION, tenantId, sellingLegalEntityRef, guestSessionRef]).pipe(
-    Effect.flatMap((text) => sha256Bytes(globalThis.crypto, new TextEncoder().encode(text), Duration.seconds(2))),
+    Effect.flatMap((text) => sha256Bytes(globalThis.crypto, new TextEncoder().encode(text))),
     Effect.map((digest): GuestPurchaseRef => GuestPurchaseRefSchema.make(`${GUEST_PURCHASE_REF_PREFIX}${hex(digest)}`)),
   );

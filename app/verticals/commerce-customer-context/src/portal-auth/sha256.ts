@@ -12,7 +12,7 @@ export class CommerceAuthSha256 extends Context.Service<
 >()('@app/commerce-customer-context/portal-auth/sha256/CommerceAuthSha256') {}
 
 export const makeCommerceAuthSha256 = (crypto: Pick<typeof globalThis.crypto, 'subtle'>) =>
-  CommerceAuthSha256.of({ hash: (value) => sha256Bytes(crypto, new TextEncoder().encode(value), '5 seconds') });
+  CommerceAuthSha256.of({ hash: (value) => sha256Bytes(crypto, new TextEncoder().encode(value)) });
 
 export const commerceAuthSha256Live = Layer.effect(
   CommerceAuthSha256,

@@ -88,7 +88,7 @@ export const verifyCartPopulation = Effect.fn('CatalogCartOpenSelectionPopulatio
   if (bytes.length > 2_097_152) {
     return yield* unavailable('The Cart population exceeds its declared V1 material limit');
   }
-  const hashed = yield* sha256Bytes(yield* WebCrypto.WebCrypto, bytes, '5 seconds').pipe(
+  const hashed = yield* sha256Bytes(yield* WebCrypto.WebCrypto, bytes).pipe(
     Effect.mapError(unavailableBecause('The Cart population material could not be verified')),
   );
   const digest = hexadecimalDigest(hashed);
@@ -129,7 +129,7 @@ export const verifyCartPopulationPage = Effect.fn('CatalogCartOpenSelectionPopul
   if (bytes.length > OPEN_SELECTION_POPULATION_V2_PAGE_BYTES) {
     return yield* unavailable('The Cart population page exceeds its declared material limit');
   }
-  const hashed = yield* sha256Bytes(yield* WebCrypto.WebCrypto, bytes, '5 seconds').pipe(
+  const hashed = yield* sha256Bytes(yield* WebCrypto.WebCrypto, bytes).pipe(
     Effect.mapError(unavailableBecause('The Cart population page could not be verified')),
   );
   if (page.pageDigest !== hexadecimalDigest(hashed)) {
@@ -213,7 +213,6 @@ export const cartPopulationEvidenceOfPages = Effect.fn('CatalogCartOpenSelection
     const hashed = yield* sha256Bytes(
       yield* WebCrypto.WebCrypto,
       new TextEncoder().encode(openSelectionPopulationV2TokenMaterial(pages)),
-      '5 seconds',
     ).pipe(Effect.mapError(unavailableBecause('The Cart population material could not be verified')));
     return yield* Schema.decodeUnknownEffect(CartOpenSelectionPopulationEvidenceSchema)({
       complete: true,

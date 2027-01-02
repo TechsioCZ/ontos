@@ -48,7 +48,6 @@ const CART = 'commerce-cart';
 const CANDIDATE_VERSION = 'cart-change-candidate.v1';
 const GUEST_EVIDENCE_PREFIX = 'ccc:guest-evidence:';
 const GUEST_SESSION_PREFIX = 'ccc:guest-session:';
-const DIGEST_BUDGET = '2 seconds';
 
 /** A Cart holder as the owners state it; the Cart and Customer Context decode the same shape. */
 export type CartHolderClaim =
@@ -90,7 +89,7 @@ const ownerOptions = ({
 
 const sha256Hex = Effect.fn('CartComposition.digest')(function* digestOf(text: string) {
   const bytes = new Uint8Array(new TextEncoder().encode(text));
-  const digest = yield* sha256Bytes(globalThis.crypto, bytes, DIGEST_BUDGET);
+  const digest = yield* sha256Bytes(globalThis.crypto, bytes);
   return Hex.encode(digest);
 });
 

@@ -1,5 +1,7 @@
+import { whileProcessIsBusy } from '@app/core-runtime/testing/busy-process';
 import { Context, Layer, DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import { NodeCrypto } from '@effect/platform-node';
+import { TestClock } from 'effect/testing';
 import { expect, it, rs } from 'effect-rstest';
 
 import { PortalAuthIssuanceRefSchema } from '../../shared/portal-auth-communications.ts';
@@ -45,5 +47,23 @@ it.layer(NodeCrypto.layer)('The protected value sealer (#1406 D2)', (suite) => {
           Option.some('https://fictional.example.test/reset'),
         );
       }),
+  );
+
+  suite.effect(
+    'seals and opens a value when the process is busy for longer than five seconds meanwhile',
+    () =>
+      Effect.gen(function* busyProcess() {
+        const sealer = yield* Layer.build(
+          protectedValueSealerLayer(Redacted.make('fictional-realm-secret-of-at-least-32-chars')),
+        ).pipe(Effect.map(Context.get(CommercePortalAuthProtectedValueSealer)));
+        const sealed = yield* sealer
+          .seal(held)
+          .pipe(whileProcessIsBusy({ count: 1, kinds: ['encrypt'], millis: 5500 }), TestClock.withLive);
+        const opened = yield* sealer.open(held.issuance, sealed);
+        expect(opened.pipe(Option.map(({ endpoint }) => Redacted.value(endpoint)))).toStrictEqual(
+          Option.some('fictional@example.test'),
+        );
+      }),
+    { timeout: 30_000 },
   );
 });

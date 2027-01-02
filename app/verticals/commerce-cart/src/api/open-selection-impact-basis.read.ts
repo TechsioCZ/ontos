@@ -89,7 +89,6 @@ export const impactBasisTokenOf = <E, R>(
     const hashed = yield* sha256Bytes(
       yield* WebCrypto.WebCrypto,
       new TextEncoder().encode(openSelectionPopulationV2TokenMaterial(pages)),
-      '5 seconds',
     ).pipe(Effect.mapError(basisUnavailableBecause));
     return openSelectionPopulationV2RevisionToken({
       digest: hexadecimalDigest(hashed),

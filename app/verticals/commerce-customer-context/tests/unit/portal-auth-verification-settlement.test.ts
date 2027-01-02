@@ -87,25 +87,25 @@ it.effect('looks up the verification ledger by the unchanged SHA-256 of the pres
   }),
 );
 
-it.effect('reports a stalled host digest after five seconds as the typed token-hash outage', () =>
-  Effect.gen(function* stalledDigest() {
+it.effect('consumes a verification only once the token hash is answered, however late', () =>
+  Effect.gen(function* lateDigest() {
     const statements: string[] = [];
+    const answered = Promise.withResolvers<ArrayBuffer>();
+    const host = webCryptoDigestFixture(() => answered.promise);
     const store = yield* makeFixture(
       (statement) => {
         statements.push(statement);
         return Effect.succeed(rowsFor(statement));
       },
       Effect.void,
-      commercePortalAuthPlatformCryptoLive.pipe(
-        Layer.provide(WebCrypto.layer(webCryptoDigestFixture(() => Promise.withResolvers<ArrayBuffer>().promise))),
-      ),
+      commercePortalAuthPlatformCryptoLive.pipe(Layer.provide(WebCrypto.layer(host))),
     );
-    const fiber = yield* store.consumeEmailVerificationWithAudit(input).pipe(Effect.flip, Effect.forkChild);
-    yield* TestClock.adjust('5 seconds');
-    const outage = yield* Fiber.join(fiber);
-    expect(outage).toBeInstanceOf(CommercePortalAuthRecoveryUnavailable);
-    expect(outage.operation).toBe('verification-token-hash');
+    const fiber = yield* store.consumeEmailVerificationWithAudit(input).pipe(Effect.forkChild);
+    yield* TestClock.adjust('30 seconds');
+    expect(fiber.pollUnsafe()).toBeUndefined();
     expect(statements).toEqual([]);
+    answered.resolve(new ArrayBuffer(32));
+    expect(yield* Fiber.join(fiber)).toEqual(Option.some('subject'));
   }),
 );
 

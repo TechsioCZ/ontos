@@ -22,7 +22,7 @@ import type {
 import { cartScopeKey } from '@app/commerce-cart-contracts/domain/cart-scope';
 import { and, eq } from 'drizzle-orm';
 import { carts } from '../database/schema.ts';
-import { Duration, Effect, Match, Option, Result, Schema } from 'effect';
+import { Effect, Match, Option, Result, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 import { sha256Bytes } from '@app/core-runtime/crypto/sha256';
 import type { CartScope } from '@app/commerce-cart-contracts/domain/cart-scope';
@@ -485,11 +485,9 @@ const verifiedByReceipt = Effect.fn('CartDraftAuthorityPolicy.verifiedByReceipt'
   if (Option.isNone(key)) {
     return { status: 'UNAVAILABLE' } as const satisfies PurchasingContextAnswer;
   }
-  const digest = yield* sha256Bytes(
-    globalThis.crypto,
-    new TextEncoder().encode(input.material),
-    Duration.seconds(2),
-  ).pipe(Effect.map((bytes) => Hex.encode(bytes)));
+  const digest = yield* sha256Bytes(globalThis.crypto, new TextEncoder().encode(input.material)).pipe(
+    Effect.map((bytes) => Hex.encode(bytes)),
+  );
   const opened = yield* openCartCandidateReceipt(
     key.value,
     {

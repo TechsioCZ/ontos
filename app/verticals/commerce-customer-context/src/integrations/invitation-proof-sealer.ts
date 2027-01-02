@@ -1,3 +1,4 @@
+import { localCrypto } from '@app/core-runtime/crypto/local-crypto';
 import { Config, DateTime, Effect, Layer, Option, Redacted, Ref, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Base64Url } from 'effect/encoding';
@@ -33,8 +34,6 @@ const FORMAT = 'v1';
 const IV_BYTES = 12;
 const KEY_SALT = 'commerce.customer-context.counterparty-invitation';
 const KEY_INFO = 'commerce.customer-context/counterparty-invitation/proof-seal/v1';
-/** A local cipher call that does not answer in time is an unavailable sealer, never a hang of the transaction. */
-const CIPHER_TIMEOUT = '5 seconds';
 
 const AssociatedDataSchema = Schema.String.pipe(Schema.Array, Schema.fromJsonString);
 const encodeAssociatedData = Schema.encodeEffect(AssociatedDataSchema);
@@ -48,11 +47,6 @@ const unavailable = () =>
   });
 /** Only the failure's own kind is kept: a cipher or encoding failure must never carry the proof. */
 const sealFailed = (cause: unknown) => withSafeCause(unavailable(), cause);
-
-const cipherCall = <Value>(call: () => Promise<Value>) =>
-  Effect.tryPromise({ catch: sealFailed, try: call }).pipe(
-    Effect.timeoutOrElse({ duration: CIPHER_TIMEOUT, orElse: () => Effect.fail(unavailable()) }),
-  );
 
 /** Every field in a fixed position; identifiers and the expiry instant in one canonical spelling. */
 const associatedDataOf = (binding: CounterpartyInvitationProofSealBinding) =>
@@ -76,12 +70,14 @@ const associatedDataOf = (binding: CounterpartyInvitationProofSealBinding) =>
 
 const deriveKey = (secret: Redacted.Redacted) => {
   const { subtle } = globalThis.crypto;
-  return cipherCall(
-    subtle.importKey.bind(subtle, 'raw', secret.pipe(Redacted.value, utf8), 'HKDF', false, ['deriveKey']),
-  ).pipe(
+  return localCrypto({
+    catch: sealFailed,
+    try: subtle.importKey.bind(subtle, 'raw', secret.pipe(Redacted.value, utf8), 'HKDF', false, ['deriveKey']),
+  }).pipe(
     Effect.flatMap((base) =>
-      cipherCall(
-        subtle.deriveKey.bind(
+      localCrypto({
+        catch: sealFailed,
+        try: subtle.deriveKey.bind(
           subtle,
           { hash: 'SHA-256', info: utf8(KEY_INFO), name: 'HKDF', salt: utf8(KEY_SALT) },
           base,
@@ -89,7 +85,7 @@ const deriveKey = (secret: Redacted.Redacted) => {
           false,
           ['encrypt', 'decrypt'],
         ),
-      ),
+      }),
     ),
   );
 };
@@ -131,14 +127,15 @@ const makeCounterpartyInvitationProofSealer = Effect.fn('CounterpartyInvitationP
       [key, crypto.randomBytes(IV_BYTES).pipe(Effect.mapError(sealFailed)), associatedDataOf(binding)],
       { concurrency: 1 },
     );
-    const body = yield* cipherCall(
-      subtle.encrypt.bind(
+    const body = yield* localCrypto({
+      catch: sealFailed,
+      try: subtle.encrypt.bind(
         subtle,
         { additionalData, iv: new Uint8Array(iv), name: 'AES-GCM' },
         derived,
         rawProof.pipe(Redacted.value, utf8),
       ),
-    );
+    });
     return `${FORMAT}.${Base64Url.encode(iv)}.${Base64Url.encode(new Uint8Array(body))}`;
   });
 
@@ -150,9 +147,10 @@ const makeCounterpartyInvitationProofSealer = Effect.fn('CounterpartyInvitationP
       concurrency: 1,
     });
     // a value that does not authenticate (another secret or binding, a tampered row) opens to nothing
-    const plain = yield* cipherCall(
-      subtle.decrypt.bind(subtle, { additionalData, iv: parts.iv, name: 'AES-GCM' }, derived, parts.body),
-    );
+    const plain = yield* localCrypto({
+      catch: sealFailed,
+      try: subtle.decrypt.bind(subtle, { additionalData, iv: parts.iv, name: 'AES-GCM' }, derived, parts.body),
+    });
     return Redacted.make(new TextDecoder().decode(plain));
   });
 

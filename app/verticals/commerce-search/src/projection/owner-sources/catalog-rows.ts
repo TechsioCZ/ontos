@@ -70,9 +70,7 @@ const readCandidate = Effect.fn('CommerceSearch.readCatalogCandidateParts')(func
   const text = yield* Effect.fromResult(catalogSearchDocumentDigestInput(candidate.value)).pipe(
     Effect.mapError(invalid),
   );
-  const digest = yield* sha256Bytes(globalThis.crypto, new TextEncoder().encode(text), '5 seconds').pipe(
-    Effect.mapError(invalid),
-  );
+  const digest = yield* sha256Bytes(globalThis.crypto, new TextEncoder().encode(text)).pipe(Effect.mapError(invalid));
   if (Hex.encode(digest) !== head.docDigest) {
     return yield* invalid();
   }

@@ -80,7 +80,7 @@ export const makePrivacyNoticePresentationService = Effect.fn('PrivacyNoticePres
     }
     return PrivacyNoticePresentationService.of({
       digest: (value) =>
-        sha256Bytes(host, new TextEncoder().encode(value), integrityComputationTimeoutMs).pipe(
+        sha256Bytes(host, new TextEncoder().encode(value)).pipe(
           Effect.map(Hex.encode),
           Effect.catchTag('PlatformError', () => Effect.fail(unavailable())),
         ),
