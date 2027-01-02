@@ -1,3 +1,4 @@
+import { discountedNetMinor } from '@app/shared-contracts/order-line-amounts';
 import { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -18,18 +19,52 @@ const companyAt = (address: Readonly<Record<string, string>>) => ({
   ],
 });
 
+const minor = (amount: string) => Math.round(Number(amount) * 100);
+
 describe('Symmy customers batch public mapping', () => {
   it('preserves true, false and omission independently for each organization', () => {
     const organization = { businessName: 'Firma', kind: 'ORGANIZATION' };
     const customers = [
-      { ...organization, customerId: 'c-1', vatPayer: true },
+      { ...organization, customerId: 'c-1', priceGroupCode: 'SYMMY-T26-TRIDA_3', vatPayer: true },
       { ...organization, customerId: 'c-2', vatPayer: false },
       { ...organization, customerId: 'c-3' },
     ];
     const rows = mapSymmyCustomersBatchRequest(decode({ customers }));
     expect(rows).toMatchObject(customers);
     expect(rows[2]).not.toHaveProperty('vatPayer');
+    expect(rows[0]).toMatchObject({ priceGroupCode: 'SYMMY-T26-TRIDA_3' });
+    expect(rows[1]).not.toHaveProperty('priceGroupCode');
   });
+
+  // Real ABRA order rows of class 3 firms (read 1 January 2027): firm discount %, class price, quantity, row net total.
+  it.each([
+    [45, '1.05', 100, '57.75'],
+    [45, '1.71', 100, '94.05'],
+    [45, '2.97', 50, '81.68'],
+    [20, '5.05', 2, '8.08'],
+    [10, '2.85', 5, '12.83'],
+  ])(
+    'carries a class 3 firm with %i %% so that %s CZK x %i is %s CZK, as ABRA has it',
+    (percent, price, quantity, total) => {
+      const [row] = mapSymmyCustomersBatchRequest(
+        decode({
+          customers: [
+            {
+              businessName: 'Firma',
+              customerId: 'firm',
+              dealerDiscountBps: percent * 100,
+              kind: 'ORGANIZATION',
+              priceGroupCode: 'SYMMY-T26-TRIDA_3',
+            },
+          ],
+        }),
+      );
+      expect(row).toMatchObject({ dealerDiscountBps: percent * 100, priceGroupCode: 'SYMMY-T26-TRIDA_3' });
+      expect(discountedNetMinor(minor(price), row?.dealerDiscountBps ?? 0, quantity)).toBe(minor(total));
+      // A card ABRA excludes from discounts keeps the whole class price.
+      expect(discountedNetMinor(minor('37.18'), 0, 2)).toBe(minor('74.36'));
+    },
+  );
 
   it('names every optional list and the owner name of an identifier', () => {
     const rows = mapSymmyCustomersBatchRequest(

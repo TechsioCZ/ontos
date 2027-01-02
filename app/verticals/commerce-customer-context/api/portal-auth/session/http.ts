@@ -1,13 +1,14 @@
 import { APIError, isAPIError } from 'better-auth/api';
 import { getCookies } from 'better-auth/cookies';
 import { HttpApiBuilder, HttpApiMiddleware, Layer } from '@modern-js/bff-effect/effect-edge';
-import { DateTime, Duration, Effect, Match, Option, Redacted, Result, Schema } from 'effect';
+import { Cause, DateTime, Duration, Effect, Match, Option, Redacted, Result, Schema } from 'effect';
 import type { ReadCoreError, TrustedPrincipalContext } from '@app/core-runtime';
 import { readVerifiedGatewayActor } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { statedCatalogPagePricesUse } from '@app/pricing-contracts/catalog-page-prices';
 import type { CatalogPagePricesPage } from '@app/pricing-contracts/catalog-page-prices';
 import { ExternalSessionCredentialSchema } from '@app/shared-contracts/external-identity';
 import type { HttpServerRequest } from 'effect/http';
+import { set as setRequestHeader } from 'effect/http/Headers';
 import { empty as emptyCookies, expireCookieUnsafe, toSetCookieHeaders } from 'effect/http/Cookies';
 
 import { authenticateStorefrontRealmCaller, STOREFRONT_API_EDGE_APP_ID } from '../../auth/action-principal.ts';
@@ -68,6 +69,7 @@ import type {
 import { CommercePortalAuthSessionEvidenceRejected, CommercePortalAuthSessionInvalidRequest } from './errors.ts';
 import { CommercePortalAuthSessionLifecycle } from './lifecycle.ts';
 import { CommerceCustomerAuthority, CustomerAuthorityRejected } from './customer-authority.ts';
+import { CommerceSessionCompany } from './session-company.ts';
 import type { RetailPortalPermissionCode } from '../../../shared/domain/profile-contracts.ts';
 import type { CommercePortalAuthSessionEvidenceFailure, CommercePortalAuthSessionFailure } from './lifecycle.ts';
 
@@ -474,9 +476,11 @@ const recordSignInEvidence = Effect.fn('CommercePortalAuthSessionHttp.recordSign
   },
 );
 
-const signIn = Effect.fn('CommercePortalAuthSessionHttp.signIn')(function* signInEffect(
+const signIn = Effect.fn('CommercePortalAuthSessionHttp.signIn')(function* signInEffect<Requirements>(
   payload: Schema.Codec.Encoded<typeof CommercePortalAuthSignInInputSchema>,
   request: HttpServerRequest.HttpServerRequest,
+  /** Runs with the cookies of an admitted session before the answer; it cannot fail the sign-in. */
+  afterSignIn: (setCookieHeaders: readonly string[]) => Effect.Effect<void, never, Requirements>,
 ) {
   yield* noStoreHeaders;
   // The origin gate runs before the budget is spent. These trusted origins are the only CSRF
@@ -560,6 +564,9 @@ const signIn = Effect.fn('CommercePortalAuthSessionHttp.signIn')(function* signI
   // registered after the outcome is known to be a success and never on a rejection.
   const response = yield* signInOutcomeResponse(result.outcome);
   yield* forwardSetCookieHeaders(result.setCookieHeaders);
+  if (response.outcome === 'SESSION_CREATED') {
+    yield* afterSignIn(result.setCookieHeaders);
+  }
   return response;
 });
 
@@ -736,10 +743,85 @@ export const admitCustomerAccount = Effect.fn('CommercePortalAuthSessionHttp.adm
   },
 );
 
+/** The admitted session as the owner's own reads take it. */
+const ownPortalScopeOf = Effect.fnUntraced(function* ownPortalScopeOf(
+  current: Extract<Effect.Success<ReturnType<typeof admitCustomerAccount>>, { readonly state: 'authenticated' }>,
+) {
+  const { legalEntityId } = current.workloadPrincipal;
+  if (legalEntityId === undefined) {
+    return yield* Effect.fail(unavailableProblem());
+  }
+  return {
+    authority: current.customerAuthority,
+    legalEntityId,
+    providerSubjectId: current.session.providerSubjectId,
+    sessionRef: current.session.sessionRef,
+    tenantId: current.account.tenantId,
+    workloadPrincipal: current.workloadPrincipal,
+  };
+});
+
+/** The sign-in waits this long for its claim, the customer's admission included. */
+const CLAIM_AT_SIGN_IN_TIMEOUT = Duration.seconds(8);
+
+/** The company of the verified e-mail, for the session this request just created: admitted as its next request will be. */
+const claimCompanyAtSignIn = Effect.fn('CommercePortalAuthSessionHttp.claimCompanyAtSignIn')(
+  function* claimCompanyAtSignInEffect(
+    request: HttpServerRequest.HttpServerRequest,
+    setCookieHeaders: readonly string[],
+  ) {
+    const cookie = setCookieHeaders.map((header) => header.split(';')[0]).join('; ');
+    const current = yield* admitCustomerAccount(
+      request.modify({ headers: setRequestHeader(request.headers, 'cookie', cookie) }),
+    );
+    if (current.state === 'authenticated') {
+      const companies = yield* CommerceSessionCompany;
+      yield* companies.claimAtSignIn(yield* ownPortalScopeOf(current));
+    }
+  },
+  (claim) =>
+    claim.pipe(
+      // A person whose registration is not finished is no customer yet; its completion claims instead.
+      Effect.catchIf(Schema.is(CommercePortalAuthSessionForbiddenProblemSchema), () => Effect.void),
+      Effect.timeout(CLAIM_AT_SIGN_IN_TIMEOUT),
+      Effect.tapCause((cause) =>
+        Effect.logWarning('The company of a signed-in customer could not be claimed', Cause.pretty(cause)),
+      ),
+      Effect.exit,
+      Effect.asVoid,
+    ),
+);
+
 const getCustomerAccount = Effect.fn('CommercePortalAuthSessionHttp.getCustomerAccount')(
   function* getCustomerAccountEffect(request: HttpServerRequest.HttpServerRequest) {
     const current = yield* admitCustomerAccount(request);
-    return current.state === 'anonymous' ? current : ({ account: current.account, state: 'authenticated' } as const);
+    if (current.state === 'anonymous') {
+      return current;
+    }
+    const companies = yield* CommerceSessionCompany;
+    const scope = yield* ownPortalScopeOf(current);
+    yield* companies.claimAfterEnrollment(scope, DateTime.fromDateUnsafe(current.session.authenticatedAt));
+    const session = yield* companies.of(scope).pipe(Effect.catchTag('ReadHandlerUnavailable', answerUnavailable()));
+    const { account } = current;
+    if (session.state === 'NONE') {
+      return { account, state: 'authenticated' } as const;
+    }
+    if (session.state === 'UNUSABLE') {
+      return { account: { ...account, company: { state: 'UNAVAILABLE' } }, state: 'authenticated' } as const;
+    }
+    const { companyId, counterpartyRef, name, partyRef, permissions, profileRef } = session.company;
+    const company = {
+      counterpartyId: counterpartyRef.resourceId,
+      name,
+      partyId: partyRef.resourceId,
+      permissions,
+      profileId: profileRef.resourceId,
+      state: 'ACTIVE',
+    } as const;
+    return {
+      account: { ...account, company: companyId === undefined ? company : { ...company, companyId } },
+      state: 'authenticated',
+    } as const;
   },
 );
 
@@ -776,17 +858,9 @@ const getCustomerAddressBook = Effect.fn('CommercePortalAuthSessionHttp.getCusto
       yield* logCustomerAddressBookBoundaryFailure('provider_session', 'session_absent');
       return yield* Effect.fail(authenticationProblem('authentication_failed'));
     }
-    const { legalEntityId } = current.workloadPrincipal;
-    if (legalEntityId === undefined) {
-      return yield* Effect.fail(unavailableProblem());
-    }
-    return yield* readCustomerOwnAddressBook({
-      authority: current.customerAuthority,
-      legalEntityId,
-      sessionRef: current.session.sessionRef,
-      tenantId: current.account.tenantId,
-      workloadPrincipal: current.workloadPrincipal,
-    }).pipe(Effect.mapError(addressBookReadProblem));
+    return yield* readCustomerOwnAddressBook(yield* ownPortalScopeOf(current)).pipe(
+      Effect.mapError(addressBookReadProblem),
+    );
   },
 );
 
@@ -801,26 +875,12 @@ const changeCustomerAddressBook = Effect.fn('CommercePortalAuthSessionHttp.chang
     if (current.state === 'anonymous') {
       return yield* Effect.fail(authenticationProblem('authentication_failed'));
     }
-    const { legalEntityId } = current.workloadPrincipal;
-    if (legalEntityId === undefined) {
-      return yield* Effect.fail(unavailableProblem());
-    }
-    yield* changeCustomerOwnAddressBook(
-      {
-        authority: current.customerAuthority,
-        legalEntityId,
-        sessionRef: current.session.sessionRef,
-        tenantId: current.account.tenantId,
-        workloadPrincipal: current.workloadPrincipal,
-      },
-      input,
-      {
-        authentication: () => authenticationProblem('authentication_failed'),
-        forbidden: () => forbiddenProblem('account_disabled'),
-        invalid: invalidProblem,
-        unavailable: unavailableProblem,
-      },
-    );
+    yield* changeCustomerOwnAddressBook(yield* ownPortalScopeOf(current), input, {
+      authentication: () => authenticationProblem('authentication_failed'),
+      forbidden: () => forbiddenProblem('account_disabled'),
+      invalid: invalidProblem,
+      unavailable: unavailableProblem,
+    });
     return { outcome: 'SAVED' } as const;
   },
 );
@@ -850,18 +910,8 @@ const getCustomerCatalogPagePrices = Effect.fn('CommercePortalAuthSessionHttp.ge
     if (current.state !== 'authenticated') {
       return yield* Effect.fail(authenticationProblem('authentication_failed'));
     }
-    const { legalEntityId } = current.workloadPrincipal;
-    if (legalEntityId === undefined) {
-      return yield* Effect.fail(unavailableProblem());
-    }
     return yield* readCustomerOwnCatalogPagePrices(
-      {
-        authority: current.customerAuthority,
-        legalEntityId,
-        sessionRef: current.session.sessionRef,
-        tenantId: current.account.tenantId,
-        workloadPrincipal: current.workloadPrincipal,
-      },
+      yield* ownPortalScopeOf(current),
       page,
       catalogPagePricesUseOf(request, current.workloadPrincipal),
     ).pipe(Effect.catch(answerUnavailable()));
@@ -873,7 +923,9 @@ export const portalAuthSessionApiLive = HttpApiBuilder.group(
   'portalAuthSession',
   (handlers) =>
     handlers
-      .handle('signIn', ({ payload, request }) => signIn(payload, request))
+      .handle('signIn', ({ payload, request }) =>
+        signIn(payload, request, (setCookieHeaders) => claimCompanyAtSignIn(request, setCookieHeaders)),
+      )
       .handle('signOut', ({ request }) => signOut(request))
       .handle('refresh', ({ request }) => refresh(request))
       .handle('getSession', ({ request }) => getSession(request))
@@ -900,7 +952,7 @@ export const portalAuthSessionStandaloneApiLive = HttpApiBuilder.group(
   'portalAuthSession',
   (handlers) =>
     handlers
-      .handle('signIn', ({ payload, request }) => signIn(payload, request))
+      .handle('signIn', ({ payload, request }) => signIn(payload, request, () => Effect.void))
       .handle('signOut', ({ request }) => signOut(request))
       .handle('refresh', ({ request }) => refresh(request))
       .handle('getSession', ({ request }) => getSession(request))

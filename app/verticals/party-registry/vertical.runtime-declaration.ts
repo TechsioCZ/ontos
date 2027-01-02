@@ -125,6 +125,8 @@ import { SourcePersonAdmissionApi } from './shared/apis/source-person-admission.
 import { sourcePersonAdmissionRead } from './src/api/source-person-admission.read.ts';
 import { SourceProfileExportApi } from './shared/apis/source-profile-export.ts';
 import { sourceProfileExportRead } from './src/api/source-profile-export.read.ts';
+import { StorefrontCompanyApi } from './shared/apis/storefront-company.ts';
+import { storefrontCompanyRead } from './src/api/storefront-company.read.ts';
 import { unarchiveOrganizationEngagementAction } from './src/actions/unarchive-organization-engagement.action.ts';
 import { unarchivePartyAction } from './src/actions/unarchive-party.action.ts';
 import { unarchivePersonEngagementAction } from './src/actions/unarchive-person-engagement.action.ts';
@@ -299,6 +301,7 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
       'source-party-search': SourcePartySearchApi,
       'source-person-admission': SourcePersonAdmissionApi,
       'source-profile-export': SourceProfileExportApi,
+      'storefront-company': StorefrontCompanyApi,
       'vies-lookup': ViesLookupApi,
       // </generated-module-manifest-apis>
     },
@@ -465,6 +468,7 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
         operationKey: 'sourceProfileExport.execute',
         registration: sourceProfileExportRead,
       },
+      { apiKey: 'storefront-company', operationKey: 'storefrontCompany.execute', registration: storefrontCompanyRead },
       { apiKey: 'vies-lookup', operationKey: 'viesLookup.execute', registration: viesLookupRead },
       // </generated-module-manifest-operation-contracts>
     ],
@@ -1081,6 +1085,7 @@ export const partyRegistryRuntimeDeclaration: VerticalRuntimeRegistrationInput =
     sourcePartySearchRead,
     sourcePersonAdmissionRead,
     sourceProfileExportRead,
+    storefrontCompanyRead,
     viesLookupRead,
     // </generated-module-registration-reads>
   ],

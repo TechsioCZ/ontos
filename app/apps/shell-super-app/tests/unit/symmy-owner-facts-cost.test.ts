@@ -28,7 +28,7 @@ import { readSymmyMembershipCustomerFacts } from '../../api/symmy/membership-cus
 import { findInOwnerPages } from '../../api/symmy/owner-pages.ts';
 import { readSymmyPriceBatchFacts } from '../../api/symmy/price-batch-facts.ts';
 import type { SymmySourceReadScope } from '../../api/symmy/source-read-projections.ts';
-import { readSymmyProductPriceGroupFacts } from '../../api/symmy/product-batch-facts.ts';
+import { namedPriceGroupCodes, readSymmyPriceGroupFacts } from '../../api/symmy/product-batch-facts.ts';
 import { readSymmyStockBatchFacts } from '../../api/symmy/stock-batch-facts.ts';
 import type { SymmyIngressAdmission } from '../../api/symmy/transport.ts';
 
@@ -167,8 +167,13 @@ const priceGroupFacts = (codes: readonly string[], lists: number, scope: SymmySo
     expect(body).toMatchObject({ routeId: listScope.sourceRouteId });
     return associationsOf(lists)(path, body);
   });
-  return readSymmyProductPriceGroupFacts(
-    { admission: owner.admission, listScope: scope, products: productsNaming(codes), routeScope: route },
+  return readSymmyPriceGroupFacts(
+    {
+      admission: owner.admission,
+      listScope: scope,
+      named: namedPriceGroupCodes(productsNaming(codes)),
+      routeScope: route,
+    },
     requestIdentifier,
   ).pipe(
     owner.provide,

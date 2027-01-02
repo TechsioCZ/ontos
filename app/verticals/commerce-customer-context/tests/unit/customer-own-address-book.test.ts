@@ -76,6 +76,7 @@ const scope: CustomerOwnAddressBookScope = {
     profileId,
   },
   legalEntityId,
+  providerSubjectId: 'portal-user-1',
   sessionRef: 'better-auth-session:ontos.commerce.portal.better-auth.v1:owner-session',
   tenantId,
   workloadPrincipal: Schema.decodeSync(TrustedPrincipalContextSchema)({

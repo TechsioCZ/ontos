@@ -20,8 +20,12 @@ import { betterAuth } from 'better-auth';
 import { memoryAdapter } from 'better-auth/adapters/memory';
 import { Clock, ConfigProvider, Effect, Layer, Match, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
+import { AccessPortalProjection } from '@app/core-runtime/access/portal';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 
+import { PrincipalEligibility } from '../../../../packages/core-runtime/src/index.ts';
+import { CounterpartyInvitationProofSealer } from '../../shared/domain/access-port.ts';
+import { CommercePortalAuthVerifiedAddressService } from '../../src/portal-auth/persistence/portal-auth-verified-address.ts';
 import { commercePortalAuthPlatformCryptoLive } from '../../api/portal-auth/deployment.ts';
 import { CommercePortalAuthConfig } from '../../api/portal-auth/provider/config-service.ts';
 import { COMMERCE_PORTAL_AUTH_POLICY } from '../../api/portal-auth/provider/config.ts';
@@ -33,6 +37,8 @@ import {
 import type { CustomerAuthorityInput } from '../../api/portal-auth/session/customer-authority.ts';
 import { CommercePortalAuthSessionEvidenceRejected } from '../../api/portal-auth/session/errors.ts';
 import { portalAuthSessionApiLive } from '../../api/portal-auth/session/http.ts';
+import type { CustomerOwnPortalScope } from '../../api/portal-auth/session/own-customer-principal.ts';
+import { CommerceSessionCompany } from '../../api/portal-auth/session/session-company.ts';
 import { CommercePortalAuthService } from '../../api/portal-auth/session/auth-service.ts';
 import { CommercePortalAuthSessionLifecycle } from '../../api/portal-auth/session/lifecycle.ts';
 import type { CommercePortalAuthSessionLifecycleService } from '../../api/portal-auth/session/lifecycle.ts';
@@ -159,7 +165,12 @@ const signedFixtureCustomer = Effect.fn('AddressBookFixture.signedCustomer')(fun
   };
 });
 
-const makeFixture = (mode: Mode, write?: { readonly body: unknown; readonly origin?: string }) =>
+const signInPath = '/sign-in/email';
+const makeFixture = (
+  mode: Mode,
+  write?: { readonly body: unknown; readonly origin?: string },
+  path = '/customer-address-book',
+) =>
   Effect.gen(function* addressBookTransportFixture() {
     // The real provider stays entirely in memory and never has an e-mail dispatcher.
     const realm = betterAuth({
@@ -186,6 +197,7 @@ const makeFixture = (mode: Mode, write?: { readonly body: unknown; readonly orig
       .map((value) => value.split(';')[0])
       .join('; ');
     expect(cookie.length).toBeGreaterThan(0);
+    const signedInRef = 'better-auth-session:ontos.commerce.portal.better-auth.v1:signed-in';
     let evidenceCalls = 0;
     const authorityCalls: CustomerAuthorityInput[] = [];
     const reads: {
@@ -225,7 +237,18 @@ const makeFixture = (mode: Mode, write?: { readonly body: unknown; readonly orig
       revokeAll: () => Effect.die('GET must not revoke sessions'),
       revokeUnaudited: () => Effect.die('GET must not revoke sessions'),
       rotateIdentifierForCookie: () => Effect.die('GET must not rotate'),
-      signIn: () => Effect.die('GET must not sign in'),
+      signIn: () =>
+        path === signInPath
+          ? lifecycle
+              .evidenceForSession({ expectedProviderSubjectId: providerSubjectId, sessionRef: signedInRef })
+              .pipe(
+                Effect.map((session) => ({
+                  outcome: { outcome: 'SESSION_CREATED' as const, session },
+                  setCookieHeaders: signedUp.headers.getSetCookie(),
+                })),
+                Effect.orDie,
+              )
+          : Effect.die('GET must not sign in'),
       signOut: () => Effect.die('GET must not sign out'),
     };
     const runtime: ReadRuntimeService = {
@@ -325,7 +348,19 @@ const makeFixture = (mode: Mode, write?: { readonly body: unknown; readonly orig
         return Schema.decodeUnknownEffect(input.registration.descriptor.resultSchema)(result).pipe(Effect.orDie);
       },
     };
+    const claimed: CustomerOwnPortalScope[] = [];
     const services = Layer.mergeAll(
+      // The claim's own services; the scripted company service never reaches them.
+      Layer.mock(AccessPortalProjection, {}),
+      Layer.mock(CommercePortalAuthVerifiedAddressService, {}),
+      Layer.mock(CounterpartyInvitationProofSealer, {}),
+      Layer.mock(PrincipalEligibility, {}),
+      Layer.mock(CommerceSessionCompany, {
+        claimAtSignIn: (scope) =>
+          Effect.sync(() => {
+            claimed.push(scope);
+          }),
+      }),
       Layer.succeed(ActionRuntime, actionRuntime),
       Layer.mock(CommerceEnrollmentOwnerTransactionRunner, {}),
       Layer.succeed(CommercePortalAuthService, { api: realm.api }),
@@ -335,7 +370,7 @@ const makeFixture = (mode: Mode, write?: { readonly body: unknown; readonly orig
       Layer.succeed(CommercePortalAuthConfig, configuration),
       Layer.succeed(CommercePortalAuthAudit, unauditedCommercePortalAuthRecorder),
       Layer.succeed(CommercePortalAuthRecoveryRateLimitService, {
-        consume: () => Effect.die('GET must not spend a budget'),
+        consume: () => (path === signInPath ? Effect.succeed(true) : Effect.die('GET must not spend a budget')),
       }),
       Layer.succeed(
         ActiveApplicationCompositionService,
@@ -366,19 +401,19 @@ const makeFixture = (mode: Mode, write?: { readonly body: unknown; readonly orig
     );
     const headers = new Headers({
       authorization: `Bearer ${assertion}`,
-      cookie: mode === 'no-session' ? '' : cookie,
+      cookie: mode === 'no-session' || path === signInPath ? '' : cookie,
     });
     if (write !== undefined) {
       headers.set('content-type', 'application/json');
       headers.set('origin', write.origin ?? origin);
     }
-    const request = new Request(`${origin}/api/portal-auth/customer-address-book`, {
+    const request = new Request(`${origin}/api/portal-auth${path}`, {
       body: write === undefined ? null : JSON.stringify(write.body),
       headers,
       method: write === undefined ? 'GET' : 'POST',
     });
     const response = yield* Effect.promise(() => app.handler(request, handlerContext));
-    return { actions, authorityCalls, evidenceCalls, providerSubjectId, reads, response };
+    return { actions, authorityCalls, claimed, evidenceCalls, providerSubjectId, reads, response };
   });
 
 it.effect('composed address-book GET uses the admitted customer principal and exact generated owner reads', () =>
@@ -517,3 +552,32 @@ for (const [mode, write, status] of [
     }).pipe(Effect.scoped),
   );
 }
+
+const credentials = { email: 'owner@example.test', password: 'offline-password'.repeat(2), rememberMe: false };
+
+it.effect('a sign-in claims the company for the session it created, admitted by that session’s own cookies', () =>
+  Effect.gen(function* signInClaims() {
+    const f = yield* makeFixture('admitted', { body: credentials }, signInPath);
+    expect(f.response.status).toBe(200);
+    expect(f.response.headers.getSetCookie().length).toBeGreaterThan(0);
+    expect(f.claimed).toMatchObject([
+      {
+        authority: { partyId, principalId: customerPrincipalId },
+        legalEntityId,
+        providerSubjectId: f.providerSubjectId,
+        sessionRef: f.authorityCalls[0]?.sessionRef,
+        tenantId,
+        workloadPrincipal: { principalId: workloadPrincipalId },
+      },
+    ]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect('a sign-in of a person who is no customer yet succeeds and claims nothing', () =>
+  Effect.gen(function* signInBeforeEnrollment() {
+    const f = yield* makeFixture('denied', { body: credentials }, signInPath);
+    expect(f.response.status).toBe(200);
+    expect(f.response.headers.getSetCookie().length).toBeGreaterThan(0);
+    expect(f.claimed).toEqual([]);
+  }).pipe(Effect.scoped),
+);

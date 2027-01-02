@@ -355,6 +355,7 @@ describe('Symmy group membership plan from the public customers', () => {
           digest,
           idempotencyKey: 'customer-protocol',
           legalEntityId,
+          priceGroups: [],
           receivedAt: DateTime.makeUnsafe('2026-11-20T10:00:00.000Z'),
           rows: yield* Schema.decodeUnknownEffect(SymmyCustomerRowsSchema)(
             ids.map((customerId) => ({

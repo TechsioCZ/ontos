@@ -75,6 +75,7 @@ import { sourceCounterpartyAdmissionReadApiLive } from './source-counterparty-ad
 import { sourcePartySearchReadApiLive } from './source-party-search-read-server.ts';
 import { sourcePersonAdmissionReadApiLive } from './source-person-admission-read-server.ts';
 import { sourceProfileExportReadApiLive } from './source-profile-export-read-server.ts';
+import { storefrontCompanyReadApiLive } from './storefront-company-read-server.ts';
 import { updateRetailCustomerProfileActionApiLive } from './update-retail-customer-profile-action-server.ts';
 import { ViesCheckServiceLive } from '../src/integrations/vies/vies-check.service.ts';
 import { viesLookupReadApiLive } from './vies-lookup-read-server.ts';
@@ -294,6 +295,7 @@ export const makePartyRegistryApiRuntime: (...args: PartyRegistryApiRuntimeArgum
     sourcePartySearchReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     sourcePersonAdmissionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     sourceProfileExportReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    storefrontCompanyReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     updateRetailCustomerProfileActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     viesLookupReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     // </generated-governed-http-handler-layers>

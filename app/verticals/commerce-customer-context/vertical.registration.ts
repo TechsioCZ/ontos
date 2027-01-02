@@ -32,6 +32,7 @@ import { changeOrganizationCustomerProfileIcoAction } from './src/actions/change
 import { changeOwnCustomerPasswordAction } from './src/actions/change-own-customer-password.action.ts';
 import { changePrincipalPurchaseLimitOverrideAction } from './src/actions/change-principal-purchase-limit-override.action.ts';
 import { changeRetailPaymentTermPreferenceAction } from './src/actions/change-retail-payment-term-preference.action.ts';
+import { claimCompanyByVerifiedEmailAction } from './src/actions/claim-company-by-verified-email.action.ts';
 import { claimCounterpartyAccessInvitationAction } from './src/actions/claim-counterparty-access-invitation.action.ts';
 import { claimPortalEnrollmentTransitionAction } from './src/actions/claim-portal-enrollment-transition.action.ts';
 import { clearDefaultBillingAddressAction } from './src/actions/clear-default-billing-address.action.ts';
@@ -98,8 +99,8 @@ import { guestStorefrontDiscoveryContextRead } from './src/api/guest-storefront-
 import { inventoryQualifiedContextRead } from './src/api/inventory-qualified-context.read.ts';
 import { invoiceRecipientResolutionRead } from './src/api/invoice-recipient-resolution.read.ts';
 import { issueGuestSessionAction } from './src/actions/issue-guest-session.action.ts';
-import { issueStorefrontDiscoveryProofRead } from './src/api/issue-storefront-discovery-proof.read.ts';
 import { issuePurchasePurposeContextRead } from './src/api/issue-purchase-purpose-context.read.ts';
+import { issueStorefrontDiscoveryProofRead } from './src/api/issue-storefront-discovery-proof.read.ts';
 import { marketAffectedUseAssessmentRead } from './src/api/market-affected-use-assessment.read.ts';
 import { marketBootstrapResolutionRead } from './src/api/market-bootstrap-resolution.read.ts';
 import { marketRetirementReservationRecoveryRead } from './src/api/market-retirement-reservation-recovery.read.ts';
@@ -232,6 +233,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     changeOrganizationCustomerProfileIcoAction,
     changePrincipalPurchaseLimitOverrideAction,
     changeRetailPaymentTermPreferenceAction,
+    claimCompanyByVerifiedEmailAction,
     claimCounterpartyAccessInvitationAction,
     claimPortalEnrollmentTransitionAction,
     clearDefaultBillingAddressAction,
