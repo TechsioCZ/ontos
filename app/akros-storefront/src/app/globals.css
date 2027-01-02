@@ -1461,14 +1461,23 @@ body:has(> .sf-staff-session) {
 @container sf-variants (width >= 640px) and (width < 1000px) {
   .sf-variant-data-table__row {
     grid-template-areas:
-      "product stock quantity buy"
-      "product price order order"
-      "product total order order";
-    grid-template-columns: minmax(0, 1fr) 9rem 8.75rem 8.75rem;
+      "product product product product"
+      "price stock quantity buy"
+      "order order total total";
+    grid-template-columns: minmax(0, 1fr) 8rem 8.75rem 8.75rem;
   }
 
   .sf-variant-data-table__row > .sf-variant-row__stock {
-    align-self: start;
+    align-self: center;
+    justify-self: center;
+  }
+
+  .sf-variant-table__stock-cell {
+    justify-items: center;
+  }
+
+  .sf-variant-table__availability {
+    text-align: center;
   }
 
   .sf-variant-table__price {
@@ -1476,33 +1485,37 @@ body:has(> .sf-staff-session) {
   }
 
   .sf-variant-data-table__row > .sf-variant-row__total {
-    align-self: end;
-    justify-items: start;
+    align-self: center;
+    justify-items: end;
+    text-align: right;
+  }
+
+  .sf-variant-table__total {
+    justify-items: end;
   }
 
   .sf-variant-data-table__row > .sf-variant-row__order {
-    align-self: stretch;
+    align-self: center;
   }
 
   .sf-variant-table__order-cell {
-    grid-template-columns: 8.75rem 8.75rem;
-    grid-template-rows: auto auto;
+    grid-template-columns: minmax(0, 1fr) 8.75rem;
+    grid-template-rows: auto;
     align-content: center;
+    align-items: center;
+    gap: var(--dimension-8);
   }
 
   .sf-variant-table__order-hint {
     align-self: center;
-    justify-self: center;
+    justify-self: start;
+    text-align: start;
   }
 
-  .sf-variant-table__package-shortcut {
-    grid-column: 2;
-    grid-row: 2;
-  }
-
+  .sf-variant-table__package-shortcut,
   .sf-variant-table__pieces-only {
     grid-column: 2;
-    grid-row: 2;
+    grid-row: 1;
   }
 }
 
