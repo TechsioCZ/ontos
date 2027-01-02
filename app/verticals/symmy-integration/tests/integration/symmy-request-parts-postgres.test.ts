@@ -1615,6 +1615,21 @@ it.layer(NodeServices.layer)((suite) => {
         // One company's shop took it; the other's still waits for it.
         expect(yield* companies).toEqual([secondCompany]);
 
+        // A backlog of old stock that is due since yesterday: what was asked now still comes up in the next read.
+        yield* admin.execute(sql`insert into symmy_integration.shop_copies
+          (tenant_id, principal_id, legal_entity_id, codes, admission_id, asked_effect_id, asked_at, retry_at, tries)
+          select ${tenantId}::uuid, ${scope.principalId}::uuid, ${legalEntityId}::uuid, array['OLD-' || n], ${admissionId}::uuid,
+            gen_random_uuid(), now() - interval '1 day' - n * interval '1 minute',
+            now() - interval '1 day' - n * interval '1 minute', 1
+          from generate_series(1, 300) n`);
+        yield* attempt;
+        const behind = yield* readAs(caller);
+        expect(behind.some(({ codes, kind }) => kind === 'STOCK' && codes[0] === 'SKU-1')).toBe(true);
+        expect(behind.filter(({ codes }) => codes[0]?.startsWith('OLD-') === true)).toHaveLength(99);
+        yield* admin
+          .delete(symmyShopCopies)
+          .where(and(eq(symmyShopCopies.tenantId, tenantId), eq(symmyShopCopies.legalEntityId, legalEntityId)));
+
         // The import is erased: its codes go from every record, also from what failed or differs, and a copy of every
         // product takes the place of what only they named. An import that another record is of keeps its own.
         const catalogProductId = ProductUuidSchema.make(crypto.randomUUID());

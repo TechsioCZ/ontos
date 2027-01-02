@@ -17,6 +17,7 @@ import {
   preserveSystemPrincipalContextTrust,
   readVerifiedGatewayRouteScope,
   readVerifiedGatewayScopeAssertion,
+  RegisteredGatewayRouteScopeSchema,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { inertAccessEnforcementPorts } from '@app/core-runtime/testing/access-gate';
@@ -160,6 +161,7 @@ const readKeys = [
   'integration.symmy.api.symmy-route-context',
   'integration.symmy.api.unrelated-read',
   'integration.symmy.api.symmy-copy-recovery',
+  'integration.symmy.api.symmy-variant-sales-terms',
 ];
 const symmyContract = {
   ...fixtureContract,
@@ -2256,6 +2258,8 @@ it.effect('signs only exact admission Actions and the approved v1 sync lookup fo
       );
     const recovery = { entrypointKey: 'integration.symmy.api.symmy-copy-recovery', schemaVersion: '2' };
     const record = { entrypointKey: 'integration.symmy.record-symmy-copies', schemaVersion: '1' };
+    const salesTerms = { entrypointKey: 'integration.symmy.api.symmy-variant-sales-terms', schemaVersion: '1' };
+    const readsSalesTerms: string[] = [];
     expect(readVerifiedGatewayRouteScope(redeemed)).toMatchObject({
       operations: expect.arrayContaining([recovery, record]),
       routeKey: 'productsBatch',
@@ -2289,10 +2293,19 @@ it.effect('signs only exact admission Actions and the approved v1 sync lookup fo
             operations: expect.arrayContaining([operation]),
           });
         }
+        const { operations } = yield* Schema.decodeUnknownEffect(RegisteredGatewayRouteScopeSchema)(
+          decodeJwt(other.success.token)['routeScope'],
+        );
+        if (operations.some(({ entrypointKey }) => entrypointKey === salesTerms.entrypointKey)) {
+          readsSalesTerms.push(routeKey);
+          expect(operations).toContainEqual(salesTerms);
+        }
       } else {
         expect(other.failure.code).toBe('forbidden');
       }
     }
+    // The copy into the shop reads the ERP's sales terms under this route: refused, no product or stock is ever settled.
+    expect(readsSalesTerms).toEqual(['adminProducts']);
     const replayIdempotencyDigest = 'c'.repeat(64);
     const retained = yield* fixture({
       catalog: { ...catalog, composition: snapshot.composition },

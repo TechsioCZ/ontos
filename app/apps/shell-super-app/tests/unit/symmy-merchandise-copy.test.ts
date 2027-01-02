@@ -4026,6 +4026,31 @@ for (const name of ['catalog-source-product-page', 'external-price-source-scopes
   }
 }
 
+it.effect(
+  'repeats taken stock while its sales terms are refused, and settles all of it once they are read',
+  () => {
+    const products = ownedProducts(3);
+    const owners = ownersOf(products);
+    owners.hooks.refusesRead = (name) => name === 'symmy-variant-sales-terms';
+    return shellProcess(owners, () =>
+      Effect.gen(function* settleAfterTerms() {
+        owners.ledger.stock(products.map(({ code }) => `${code}-V1`));
+        yield* copySymmyStockOnAccepted(owners.admission);
+        yield* minutes(10);
+        // The shop has the stock since the first run, and every record of it still asks for it.
+        expect(owners.writes.length).toBeGreaterThan(2 * products.length);
+        owners.hooks.refusesRead = () => false;
+        yield* minutes(70);
+        const settled = owners.writes.length;
+        yield* minutes(70);
+        expect(owners.writes).toHaveLength(settled);
+        expect(owners.ledger.counts()).toEqual(NOTHING_LEFT);
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
 const rowOf = (price: number, stock: number) => ({ price, stock, unit: 'ks' });
 
 for (const { call, name, what } of [
