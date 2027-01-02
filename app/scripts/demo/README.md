@@ -675,7 +675,8 @@ without `--apply`, and both resume: a rerun skips photos already on disk, in the
 
 ```bash
 # Count, size on disk and hours. --apply downloads one photo per 15 s; any refusal stops the run. --live reads the
-# live catalogue (staff credentials) instead of the checked-in one. Files from a hosting export are used as they are.
+# live catalogue (staff credentials) instead of the checked-in one. --concurrency 16 downloads in parallel instead:
+# from 4 requests at once up to 16, half as many and a 30 s wait after a refusal, stop after three in a row. Files from a hosting export are used as they are.
 node scripts/demo/prepare-akros-catalog.mts fetch-export --directory /export
 # Uploads to R2, proves every CDN address, then rewrites the product, variant and category references.
 node scripts/demo/prepare-akros-catalog.mts publish-cdn --directory /export

@@ -7,6 +7,7 @@ import { buildAkrosEncoded } from '../../verticals/merchandise/scripts/akros-cat
 import {
   cdnConfig,
   downloadPhotos,
+  downloadPhotosInParallel,
   planPhotoDownload,
   proveNoOldPhotos,
   publishCatalogPhotos,
@@ -87,24 +88,33 @@ const fetchCommand = Command.make(
   'fetch-export',
   {
     apply: Flag.Boolean('apply').pipe(Flag.withDefault(false)),
+    concurrency: Flag.Int('concurrency').pipe(Flag.withDefault(1)),
     directory: Flag.String('directory'),
     intervalSeconds: Flag.Int('interval-seconds').pipe(Flag.withDefault(15)),
     live: Flag.Boolean('live').pipe(Flag.withDefault(false)),
   },
-  ({ apply, directory, intervalSeconds, live }) =>
+  ({ apply, concurrency, directory, intervalSeconds, live }) =>
     Effect.gen(function* fetchExport() {
       if (intervalSeconds < 1) {
         return yield* new DemoSeedError({ reason: 'Use an interval of at least one second.' });
+      }
+      if (concurrency < 1 || concurrency > 16) {
+        return yield* new DemoSeedError({ reason: 'Use a concurrency from 1 to 16.' });
       }
       // The sign-in ends before the download, which takes hours.
       const catalog = live
         ? yield* staff.pipe(Effect.flatMap(readLivePhotos), Effect.scoped)
         : yield* buildAkrosEncoded();
       const { pending, ...plan } = yield* planPhotoDownload(directory, photoSourcesOf(catalog));
-      const hours = Number(((pending.length * intervalSeconds) / 3600).toFixed(1));
-      yield* Console.log({ apply, ...plan, hours, toDownload: pending.length });
+      const pace =
+        concurrency > 1 ? { concurrency } : { hours: Number(((pending.length * intervalSeconds) / 3600).toFixed(1)) };
+      yield* Console.log({ apply, ...plan, ...pace, toDownload: pending.length });
       if (apply) {
-        yield* Console.log({ downloaded: yield* downloadPhotos(pending, Duration.seconds(intervalSeconds)) });
+        yield* Console.log(
+          concurrency > 1
+            ? yield* downloadPhotosInParallel(pending, concurrency, Duration.seconds(30))
+            : { downloaded: yield* downloadPhotos(pending, Duration.seconds(intervalSeconds)) },
+        );
       }
       return yield* Effect.void;
     }),
