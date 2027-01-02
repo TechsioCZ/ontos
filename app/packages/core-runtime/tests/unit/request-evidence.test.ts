@@ -1,8 +1,13 @@
-import { Context, Duration, Effect, Layer, Logger, Schema } from 'effect';
+import { Context, Duration, Effect, Layer, Logger, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { HttpMiddleware, HttpRouter, HttpServerResponse } from 'effect/http';
 
-import { CurrentRequestEvidence, newDeviceCookie } from '../../src/http/request-evidence.ts';
+import {
+  captureRequestEvidence,
+  CurrentRequestEvidence,
+  newDeviceCookie,
+  storedEvidence,
+} from '../../src/http/request-evidence.ts';
 import type { RequestEvidence } from '../../src/http/request-evidence.ts';
 import { requestTelemetryMiddleware } from '../../src/observability/request-telemetry.ts';
 
@@ -129,5 +134,72 @@ it.effect('uses sorted header names, not values or insertion order, and isolates
     expect(new Set(sessions.map((item) => item.name))).toEqual(new Set(['one', 'two']));
     expect(yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({ logs, seen })).not.toContain('FAKE_');
     yield* dispose;
+  }),
+);
+
+const received = (headers: Record<string, string>, peer = '127.0.0.1') =>
+  captureRequestEvidence({
+    cookies: {},
+    headers: { authorization: 'Bearer token', 'content-type': 'application/json', ...headers },
+    method: 'POST',
+    peerAddress: Option.some(peer),
+    url: '/symmy-integration-api/reads/symmy-route-context',
+  });
+const NODE_FETCH = {
+  accept: '*/*',
+  'accept-encoding': 'gzip, deflate',
+  'accept-language': '*',
+  'sec-fetch-mode': 'cors',
+  'user-agent': 'node',
+};
+const machine = { authContextRef: 'better-auth-api-key:key-1', authMethod: 'api_key' };
+
+it.effect('keeps of a call between our own processes only that it was internal', () =>
+  Effect.gen(function* internalCalls() {
+    for (const headers of [{}, NODE_FETCH]) {
+      expect(storedEvidence(yield* received(headers), machine)).toEqual({ internal: true, version: 3 });
+    }
+    expect(storedEvidence(null, machine)).toBeNull();
+  }),
+);
+
+it.effect('never takes a request that names a client, or comes from another machine, for internal', () =>
+  Effect.gen(function* outsideCalls() {
+    const outside: readonly (readonly [Record<string, string>, string?])[] = [
+      [{ 'x-real-ip': '203.0.113.7' }],
+      [{ ...NODE_FETCH, 'x-real-ip': '203.0.113.7' }],
+      [{ 'x-forwarded-for': '203.0.113.7' }],
+      [NODE_FETCH, '192.0.2.8'],
+      [{ ...NODE_FETCH, 'user-agent': 'curl/8' }],
+      [{ ...NODE_FETCH, 'accept-language': 'cs' }],
+      [{ ...NODE_FETCH, 'sec-fetch-site': 'same-origin' }],
+      [{ ...NODE_FETCH, 'sec-ch-ua': '"Chromium"' }],
+      [{ ...NODE_FETCH, referer: 'https://shell.example/cs' }],
+    ];
+    for (const [headers, peer] of outside) {
+      expect(storedEvidence(yield* received(headers, peer), machine)).toMatchObject({ version: 2 });
+    }
+  }),
+);
+
+it.effect('drops from a row only what was empty or stands in its own columns', () =>
+  Effect.gen(function* compactClient() {
+    const evidence = yield* received({
+      'accept-language': 'cs',
+      'sec-fetch-site': 'same-origin',
+      'user-agent': EDGE,
+      'x-real-ip': '203.0.113.7',
+    });
+    const stored = storedEvidence(evidence, machine);
+    const restored = {
+      ...Object.fromEntries(Object.keys(evidence).map((name) => [name, null])),
+      clientHints: {},
+      forwardedFor: [],
+      ...stored,
+    };
+    expect(restored).toEqual({ ...evidence, clientKind: 'api', clientReason: 'verified_api_key' });
+    expect(Object.values(stored ?? {})).not.toContain(null);
+    expect(stored).not.toHaveProperty('apiKeyId');
+    expect(stored).not.toHaveProperty('authMethod');
   }),
 );

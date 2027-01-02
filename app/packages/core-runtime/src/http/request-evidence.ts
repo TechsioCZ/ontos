@@ -1,4 +1,4 @@
-import { Context, Duration, Effect, Option, Result, Schema } from 'effect';
+import { Context, Duration, Effect, Option, Predicate, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Cookies } from 'effect/http';
 import type { HttpServerRequest } from 'effect/http';
@@ -92,6 +92,61 @@ export const attributedEvidence = (
     };
   }
   return { ...evidence, authMethod };
+};
+
+/** The evidence of a call from inside our own system: no client stands behind it, and nothing else is worth keeping. */
+interface InternalRequestEvidence {
+  readonly internal: true;
+  readonly version: 3;
+}
+type Version2 = Extract<RequestEvidence, { version: 2 }>;
+/**
+ * Evidence as a governed row keeps it. An absent field was empty, or the row's own columns hold it: `auth_method`, and
+ * the API key in `auth_context_ref`. Rows of an earlier release keep every field of version 1 or 2.
+ */
+export type StoredRequestEvidence =
+  | Extract<RequestEvidence, { version: 1 }>
+  | InternalRequestEvidence
+  | (Partial<Omit<Version2, 'version'>> & { readonly version: 2 });
+
+const isLoopback = (peer: string | null) =>
+  peer === null || peer === '::1' || peer.startsWith('127.') || peer.startsWith('::ffff:127.');
+
+/**
+ * A call one of our processes made for no client: no address named by a proxy, from this machine, and nothing said
+ * beyond what Node's own `fetch` says of itself (undici says nothing). The balancer names the address of every outside
+ * request over whatever the caller sent, so nobody outside passes for internal; a call that states more is kept whole.
+ */
+const isInternal = (evidence: Version2) =>
+  evidence.realIp === null &&
+  evidence.forwardedFor.length === 0 &&
+  isLoopback(evidence.peerIp) &&
+  evidence.deviceId === null &&
+  evidence.refererPath === null &&
+  evidence.mcp === undefined &&
+  Object.keys(evidence.clientHints).length === 0 &&
+  (evidence.userAgent === null || evidence.userAgent === 'node') &&
+  (evidence.acceptLanguage === null || evidence.acceptLanguage === '*') &&
+  Object.entries(evidence.fetchMetadata).every(([name, value]) => name === 'sec-fetch-mode' && value === 'cors');
+
+/** Lists and maps alike: a list without items has no keys. */
+const isEmpty = <Value>(value: Value) =>
+  Predicate.isNullish(value) || (Predicate.isObjectOrArray(value) && Object.keys(value).length === 0);
+
+/** The evidence one governed row keeps: only the fact for internal work, and no empty or repeated field for the rest. */
+export const storedEvidence = (
+  evidence: RequestEvidence | null,
+  principal: Parameters<typeof attributedEvidence>[1],
+): StoredRequestEvidence | null => {
+  const attributed = attributedEvidence(evidence, principal);
+  if (attributed === null || attributed.version === 1) {
+    return attributed;
+  }
+  if (isInternal(attributed)) {
+    return { internal: true, version: 3 };
+  }
+  const { apiKeyId: _apiKeyId, authMethod: _authMethod, ...kept } = attributed;
+  return { ...Object.fromEntries(Object.entries(kept).filter(([, value]) => !isEmpty(value))), version: 2 };
 };
 
 const classify = (

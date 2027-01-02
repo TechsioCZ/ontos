@@ -59,7 +59,7 @@ import {
   tenants,
 } from '../../src/db/schema.ts';
 import type { ScopedTransactionExecutor } from '../../src/db/scoped-transaction.ts';
-import { captureRequestEvidence, CurrentRequestEvidence } from '../../src/http/request-evidence.ts';
+import { captureRequestEvidence, CurrentRequestEvidence, storedEvidence } from '../../src/http/request-evidence.ts';
 import { changeTenantModuleStateAction } from '../../src/modules/actions/change-tenant-module-state.action.ts';
 import {
   drainApplicationCompositionAuthority,
@@ -800,10 +800,10 @@ const testProgram2 = Effect.fn(function* integrationProgram4() {
 
       expect(result.value).toBe('committed');
       expect(states).toHaveLength(1);
-      expect(invocations[0]?.requestEvidence).toEqual({ ...requestEvidence, authMethod: 'session' });
+      expect(invocations[0]?.requestEvidence).toEqual(storedEvidence(requestEvidence, { authMethod: 'session' }));
       expect(
         accesses.find((row) => row.actionInvocationId === invocations[0]?.actionInvocationId)?.requestEvidence,
-      ).toEqual({ ...requestEvidence, authMethod: 'session' });
+      ).toEqual(storedEvidence(requestEvidence, { authMethod: 'session' }));
       expect(invocations[0]?.status).toBe('succeeded');
       expect(invocations[0]?.completedAt).toBeTruthy();
       expect(invocations[0]?.committedReplyJson).toEqual({

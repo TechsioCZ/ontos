@@ -1,5 +1,5 @@
 import type { RequestEvidence } from '../http/request-evidence.ts';
-import { attributedEvidence, CurrentRequestEvidence } from '../http/request-evidence.ts';
+import { CurrentRequestEvidence, storedEvidence } from '../http/request-evidence.ts';
 import { Array as Arr, Duration, Effect } from 'effect';
 
 import { recoverSqlTransactionError } from '../actions/repository.ts';
@@ -63,7 +63,7 @@ const eventRow = (input: PersistReadEvidenceInput, requestEvidence: RequestEvide
   outcomeStage: input.outcomeStage,
   principalId: input.scope.principalId,
   queryHash: input.queryHash,
-  requestEvidence: attributedEvidence(requestEvidence, input.scope),
+  requestEvidence: storedEvidence(requestEvidence, input.scope),
   resultCount: input.resultCount,
   resultFingerprintHash: input.resultFingerprintHash,
   resultFingerprintSchema: input.resultFingerprintSchema,

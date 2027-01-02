@@ -1,5 +1,5 @@
-import type { RequestEvidence } from '../http/request-evidence.ts';
-import { attributedEvidence, CurrentRequestEvidence } from '../http/request-evidence.ts';
+import type { StoredRequestEvidence } from '../http/request-evidence.ts';
+import { CurrentRequestEvidence, storedEvidence } from '../http/request-evidence.ts';
 import { readVerifiedGatewayRecovery } from '../auth/system-principal-context-provenance.ts';
 import { and, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
 import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
@@ -341,7 +341,7 @@ const sameIdempotencyIdentity = (input: PrepareActionInvocationInput, idempotenc
 const recordInvocationOnce = (
   transaction: CoreTransaction,
   input: PrepareActionInvocationInput,
-  requestEvidence: RequestEvidence | null,
+  requestEvidence: StoredRequestEvidence | null,
 ) => {
   const existing = transaction
     .$with('existing')
@@ -371,7 +371,7 @@ const recordInvocationOnce = (
             legalEntityId: uuidValue(actionInvocations.legalEntityId, input.principal.legalEntityId),
             principalId: uuidValue(actionInvocations.principalId, input.principal.principalId),
             requestEvidence:
-              sql<RequestEvidence | null>`${sql.param(requestEvidence, actionInvocations.requestEvidence)}::jsonb`.as(
+              sql<StoredRequestEvidence | null>`${sql.param(requestEvidence, actionInvocations.requestEvidence)}::jsonb`.as(
                 actionInvocations.requestEvidence.name,
               ),
             requestHash: textValue(actionInvocations.requestHash, input.requestHash),
@@ -567,7 +567,7 @@ export const makeActionRepository = (crypto: SecureRandom.SecureRandom['Service'
       const [recorded] = yield* recordInvocationOnce(
         transaction,
         input,
-        attributedEvidence(yield* CurrentRequestEvidence, input.principal),
+        storedEvidence(yield* CurrentRequestEvidence, input.principal),
       ).pipe(Effect.mapError((cause) => persistenceFailure(failureReason, cause)));
       if (recorded !== undefined) {
         return recorded;
@@ -965,7 +965,7 @@ export const makeActionRepository = (crypto: SecureRandom.SecureRandom['Service'
         .pipe(Effect.mapError((cause) => transactionFailure(failureReason, cause)));
 
       if (input.evidence.dataAccessEvents.length > 0) {
-        const requestEvidence = attributedEvidence(yield* CurrentRequestEvidence, input.principal);
+        const requestEvidence = storedEvidence(yield* CurrentRequestEvidence, input.principal);
         yield* transaction
           .insert(dataAccessEvents)
           .values(
