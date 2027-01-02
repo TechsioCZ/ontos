@@ -1454,17 +1454,19 @@ const isWithheld = (
   (incomplete.has(product.productRef.resourceId) && variantSources[0]?.sourceContinuation !== undefined);
 
 /**
- * A write of Merchandise that takes this long shows it busy (its median is a third of a second): products that are only
- * checked wait then, and leave their owners to the customers. A write of several products may take twice as long.
+ * A write of Merchandise that takes this long is slow (its median is a third of a second); one of several products may
+ * take twice as long. So many slow ones in a row show it busy: products that are only checked wait then, and leave their
+ * owners to the customers. A single one comes up every few writes while an import runs, and the checks would never end.
  */
 const BUSY_WRITE_MS = 2000;
+const BUSY_WRITES = 2;
 
 /**
  * One copy run; `copies` says what it left of each product, and `failedForThemselves` counts the writes that failed for
  * their product and not for the run. It selects its routes as a run of its own: the request whose admission it uses can
  * still be admitting other units. Every call, and so every write, is proved with the route its owner holds then: a
  * retired route or import stops the run's writes. A run that only `checks` products no change is known of writes one at
- * a time and ends at the first sign of a `busy` owner; any run ends when the shop answers nobody (`gaveUp`).
+ * a time and ends once an owner is `busy`; any run ends when the shop answers nobody (`gaveUp`).
  * `unreached` holds the products it read and did not come to, or that another run has sent since.
  */
 const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<RecordFailure>(
@@ -1524,7 +1526,12 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
     ['REFUSED', 0],
   ]);
   const count = (outcome: string) => outcomes.set(outcome, (outcomes.get(outcome) ?? 0) + 1);
-  const pressure = { busy: false };
+  const pressure = { busy: false, slow: 0 };
+  /** What a write says of the shop: a failed one shows it busy, and so do slow ones in a row. */
+  const noteWrite = (isFailed: boolean, isSlow: boolean) => {
+    pressure.slow = isSlow ? pressure.slow + 1 : 0;
+    pressure.busy ||= isFailed || pressure.slow >= BUSY_WRITES;
+  };
   /**
    * Whether the shop said anything of a product, how many it took one by one in a row, and of how many products in a
    * row it has said nothing since.
@@ -1637,9 +1644,7 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
     );
     noteAnswer(isAnswer || result.outcome !== 'FAILED');
     shop.taken = result.outcome === 'FAILED' || result.outcome === 'WAITS' ? 0 : shop.taken + 1;
-    if (result.outcome === 'FAILED' || (yield* Clock.currentTimeMillis) - askedAt > BUSY_WRITE_MS) {
-      pressure.busy = true;
-    }
+    noteWrite(result.outcome === 'FAILED', (yield* Clock.currentTimeMillis) - askedAt > BUSY_WRITE_MS);
     settle(ready, result, ended);
   });
   /**
@@ -1669,9 +1674,7 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
     );
     // Every product of a group counts, so a shop that falls silent is sent no more of them than one by one.
     noteAnswer(isAnswer || answers !== 'FAILED', group.length);
-    if (answers === 'FAILED' || (yield* Clock.currentTimeMillis) - askedAt > 2 * BUSY_WRITE_MS) {
-      pressure.busy = true;
-    }
+    noteWrite(answers === 'FAILED', (yield* Clock.currentTimeMillis) - askedAt > 2 * BUSY_WRITE_MS);
     if (answers === 'FAILED' || answers === null) {
       shop.taken = 0;
       if (isAnswer) {

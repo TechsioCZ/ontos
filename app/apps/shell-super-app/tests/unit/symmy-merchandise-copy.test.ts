@@ -2288,7 +2288,7 @@ it.effect(
 );
 
 it.effect(
-  'leaves a busy shop to its customers: one slow write ends the checks for a minute, but not a change',
+  'leaves a busy shop to its customers: two slow writes in a row end the checks for a minute, but not a change',
   () => {
     const products = ownedProducts(100);
     const owners = ownersOf(products);
@@ -2321,9 +2321,9 @@ it.effect(
       Effect.gen(function* busyShop() {
         yield* recoverSymmyCopies(owners.admission);
         yield* minutes(10);
-        // Unhindered it is 20 products a run; now it is one a minute, one at a time.
-        expect(owners.writes.length).toBeGreaterThan(5);
-        expect(owners.writes.length).toBeLessThanOrEqual(10);
+        // Unhindered it is 100 products a run; now it is two a minute, one at a time.
+        expect(owners.writes.length).toBeGreaterThan(10);
+        expect(owners.writes.length).toBeLessThanOrEqual(20);
         expect(together).toBe(1);
         expect(owners.ledger.counts()).toEqual({ differing: 0, due: 0, failed: 0 });
         owners.ledger.priced(owners.productIdOf(99));
@@ -2431,8 +2431,8 @@ it.effect(
         owners.ledger.priced(uuidOf(3, 9999), true);
         yield* recoverSymmyCopies(owners.admission);
         yield* seconds(8);
-        expect(owners.writes).toHaveLength(1);
-        expect(owners.ledger.unchecked()).toBe(19);
+        expect(owners.writes).toHaveLength(2);
+        expect(owners.ledger.unchecked()).toBe(18);
         slow = false;
         yield* minutes(3);
         expect(new Set(codesOf(owners.writes)).size).toBe(20);
@@ -3233,9 +3233,12 @@ it.effect(
     const products = ownedProducts(2150);
     const owners = ownersOf(products);
     let working = 0;
+    let writes = 0;
     owners.hooks.asked = (audience) => {
-      // As long as the calls of the stage take.
-      const millis = audience === 'merchandise' ? 700 : 300;
+      // As long as the calls of the stage take, where one write in seventeen is slow while an import runs.
+      writes += audience === 'merchandise' ? 1 : 0;
+      const write = writes % 17 === 0 ? 4500 : 600;
+      const millis = audience === 'merchandise' ? write : 300;
       working += millis;
       return Effect.sleep(millis);
     };
