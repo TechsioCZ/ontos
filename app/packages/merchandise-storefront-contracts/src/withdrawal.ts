@@ -89,7 +89,6 @@ export const StorefrontWithdrawalRecordSchema = Schema.Struct({
 });
 export type StorefrontWithdrawalRecord = typeof StorefrontWithdrawalRecordSchema.Type;
 
-/** Structured facts of an order the deadline evaluation needs; history entries and shipments are optional. */
 export interface WithdrawalOrderFacts {
   readonly billingCompany?: { readonly dic?: string | undefined; readonly ico?: string | undefined } | undefined;
   readonly channel?: string | undefined;
@@ -98,11 +97,6 @@ export interface WithdrawalOrderFacts {
         readonly shipments?: readonly { readonly deliveredAt?: DateTime.Utc | undefined }[] | undefined;
       }
     | undefined;
-  readonly history?: readonly {
-    readonly after?: string | undefined;
-    readonly at: string;
-    readonly kind: string;
-  }[];
   readonly lines?: readonly { readonly cut?: unknown }[] | undefined;
   readonly status: string;
   /** Whether the shop proved it informed the consumer of the right to withdraw before the period expired. */
@@ -194,20 +188,18 @@ export const nextCzechWorkingDay = (date: string): CalendarDate => {
   return CalendarDateSchema.make(current);
 };
 
-/** The delivery dates the order evidences: each ERP shipment with a delivered date and each DELIVERED status change. */
-export const withdrawalDeliveryDates = (order: WithdrawalOrderFacts): readonly CalendarDate[] => {
-  const dates = new Set<CalendarDate>();
-  for (const shipment of order.erpState?.shipments ?? []) {
-    if (shipment.deliveredAt !== undefined) {
-      dates.add(shipment.deliveredAt.pipe(DateTime.formatIso, pragueDateOf));
+const lastDeliveryDate = (order: WithdrawalOrderFacts): CalendarDate | undefined => {
+  let latest: CalendarDate | undefined;
+  for (const { deliveredAt } of order.erpState?.shipments ?? []) {
+    if (deliveredAt === undefined) {
+      return undefined;
+    }
+    const date = deliveredAt.pipe(DateTime.formatIso, pragueDateOf);
+    if (latest === undefined || date > latest) {
+      latest = date;
     }
   }
-  for (const entry of order.history ?? []) {
-    if (entry.kind === 'STATUS' && entry.after !== undefined && /^(?:Dokon|Delivered)/iu.test(entry.after)) {
-      dates.add(pragueDateOf(entry.at));
-    }
-  }
-  return [...dates].toSorted();
+  return latest;
 };
 
 /**
@@ -240,8 +232,7 @@ export const evaluateWithdrawalDeadline = (
   if (order.status !== 'DELIVERED') {
     return { deadlineReason: 'NOT_YET_DELIVERED', deadlineState: 'TIMELY' };
   }
-  const deliveries = withdrawalDeliveryDates(order);
-  const deliveryDate = deliveries.at(-1);
+  const deliveryDate = lastDeliveryDate(order);
   if (deliveryDate === undefined) {
     return { deadlineReason: 'DELIVERY_DATE_UNAVAILABLE', deadlineState: 'UNKNOWN_DELIVERY_DATE' };
   }

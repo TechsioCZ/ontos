@@ -8,13 +8,16 @@ import { marketRequestHeaders } from "@/ontos/market-locale";
 import { useDictionary } from "@/ontos/market-context";
 import { RetailConsentSchema } from "@/ontos/retail-consent-model";
 import type { RetailConsent } from "@/ontos/retail-consent-model";
+import { NewsletterConsentContent } from "./customer-newsletter-consent";
 
 export type CustomerConsentsInitial =
   | { readonly consents: readonly RetailConsent[]; readonly state: "ready" }
+  | { readonly state: "newsletter" }
   | { readonly state: "unavailable" };
 
 type LoadResult =
   | { readonly consents: readonly RetailConsent[]; readonly kind: "ready" }
+  | { readonly kind: "newsletter" }
   | { readonly kind: "error"; readonly message: string | null };
 
 type ChangeResult =
@@ -27,15 +30,20 @@ const decodeConsents = Schema.decodeUnknownOption(
     message: Schema.optionalKey(Schema.String),
   }),
 );
+const decodeMessage = Schema.decodeUnknownOption(Schema.Struct({ message: Schema.String }));
 const fetchConsents = async (): Promise<LoadResult> => {
   try {
     const response = await fetch("/api/ontos/account/consents", {
       cache: "no-store",
       headers: marketRequestHeaders(),
-      signal: AbortSignal.timeout(12_000),
     });
+    if (response.status === 403) {
+      await response.body?.cancel();
+      return { kind: "newsletter" };
+    }
     if (!response.ok) {
-      return { kind: "error", message: null };
+      const body: unknown = await response.json().catch(() => null);
+      return { kind: "error", message: Option.getOrNull(decodeMessage(body))?.message ?? null };
     }
     const raw: unknown = await response.json().catch(() => null);
     const decoded = Option.getOrNull(decodeConsents(raw));
@@ -61,13 +69,17 @@ const postConsentChange = async (input: {
       cache: "no-store",
       headers: { "content-type": "application/json", ...marketRequestHeaders() },
       method: "POST",
-      signal: AbortSignal.timeout(12_000),
     });
-    if (response.ok) {
-      await response.body?.cancel();
-      return { ok: true };
+    if (!response.ok) {
+      const body: unknown = await response.json().catch(() => null);
+      return {
+        message: Option.getOrNull(decodeMessage(body))?.message ?? null,
+        ok: false,
+        status: response.status,
+      };
     }
-    return { message: null, ok: false, status: response.status };
+    await response.body?.cancel();
+    return { ok: true };
   } catch {
     return { message: null, ok: false, status: 503 };
   }
@@ -159,6 +171,7 @@ export const CustomerConsents = ({ initial }: { readonly initial: CustomerConsen
   const [consents, setConsents] = useState<readonly RetailConsent[] | null>(
     initial.state === "ready" ? initial.consents : null,
   );
+  const [newsletter, setNewsletter] = useState(initial.state === "newsletter");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(initial.state === "unavailable" ? copy.loadFailed : "");
   const [message, setMessage] = useState("");
@@ -170,7 +183,11 @@ export const CustomerConsents = ({ initial }: { readonly initial: CustomerConsen
     setLoading(false);
     if (result.kind === "ready") {
       setConsents(result.consents);
+      setNewsletter(false);
       setError(keepError ?? "");
+    } else if (result.kind === "newsletter") {
+      setNewsletter(true);
+      setError("");
     } else {
       setError(result.message ?? copy.loadFailed);
     }
@@ -233,44 +250,50 @@ export const CustomerConsents = ({ initial }: { readonly initial: CustomerConsen
       <p className="mt-(--dimension-8) mb-(--dimension-24) text-(--sf-account-muted)">
         {copy.description}
       </p>
-      {message !== "" && (
-        <output className="mb-(--dimension-16) block" data-account-consents-message>
-          {message}
-        </output>
-      )}
-      {error !== "" && (
-        <p className="mb-(--dimension-16)" role="alert">
-          {error}
-        </p>
-      )}
-      {loading && <p>{copy.loading}</p>}
-      {!loading && consents === null && (
-        <Button
-          appearance="outline"
-          onClick={() => {
-            void load();
-          }}
-          severity="secondary"
-          size="sm"
-          type="button"
-        >
-          {copy.retry}
-        </Button>
-      )}
-      {!loading && consents !== null && consents.length === 0 && <p>{copy.empty}</p>}
-      {!loading && consents !== null && consents.length > 0 && (
-        <ul className="grid gap-(--dimension-16)" data-account-consents-list>
-          {consents.map((consent) => (
-            <ConsentItem
-              consent={consent}
-              disabled={disabled}
-              key={consent.consentId}
-              onChange={(item, state, noticeId) => {
-                void change(item, state, noticeId);
+      {newsletter ? (
+        <NewsletterConsentContent />
+      ) : (
+        <>
+          {message !== "" && (
+            <output className="mb-(--dimension-16) block" data-account-consents-message>
+              {message}
+            </output>
+          )}
+          {error !== "" && (
+            <p className="mb-(--dimension-16)" role="alert">
+              {error}
+            </p>
+          )}
+          {loading && <p>{copy.loading}</p>}
+          {!loading && consents === null && (
+            <Button
+              appearance="outline"
+              onClick={() => {
+                void load();
               }}
-            />
-          ))}
-        </ul>
+              severity="secondary"
+              size="sm"
+              type="button"
+            >
+              {copy.retry}
+            </Button>
+          )}
+          {!loading && consents !== null && consents.length === 0 && <p>{copy.empty}</p>}
+          {!loading && consents !== null && consents.length > 0 && (
+            <ul className="grid gap-(--dimension-16)" data-account-consents-list>
+              {consents.map((consent) => (
+                <ConsentItem
+                  consent={consent}
+                  disabled={disabled}
+                  key={consent.consentId}
+                  onChange={(item, state, noticeId) => {
+                    void change(item, state, noticeId);
+                  }}
+                />
+              ))}
+            </ul>
+          )}
+        </>
       )}
     </section>
   );

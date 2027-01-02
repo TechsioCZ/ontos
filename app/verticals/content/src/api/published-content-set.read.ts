@@ -165,11 +165,12 @@ const entryFor = (asked: Asked, dependenciesOf: Effect.Success<ReturnType<typeof
     const { resolution } = row;
     if (resolution.outcome === 'PUBLISHED') {
       const dependencies = dependenciesOf(row, resolution.revisionId);
-      if (dependencies === undefined) {
+      if (dependencies === undefined || row.publishedAt === null) {
         return yield* contentReadUnavailable();
       }
       const { contentId, outcome, revisionId, variantId } = resolution;
-      return { ...keys, contentId, dependencies, outcome, revisionId, variantId };
+      const publishedAt = DateTime.makeUnsafe(row.publishedAt);
+      return { ...keys, contentId, dependencies, outcome, publishedAt, revisionId, variantId };
     }
     return { ...keys, ...resolution };
   });

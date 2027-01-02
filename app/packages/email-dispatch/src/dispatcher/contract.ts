@@ -273,6 +273,12 @@ export const AkrosOrderInputSchema = Schema.Struct({
   id: Schema.String.pipe(Schema.brand('EmailOrderId')),
   lines: Schema.Array(
     Schema.Struct({
+      availabilityAtOrder: Schema.optionalKey(
+        Schema.Struct({
+          backordered: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+          inStock: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+        }),
+      ),
       cut: Schema.optionalKey(
         Schema.Struct({
           cutLengthMm: Schema.Int,
@@ -313,6 +319,7 @@ export const AkrosOrderInputSchema = Schema.Struct({
     }),
   ),
   pricesIncludeVat: Schema.optionalKey(Schema.Boolean),
+  shipTogether: Schema.optionalKey(Schema.Boolean),
   /** The storefront shipping selection; its stored label is Czech (staff, ERP), so e-mails name it by `method`. */
   shipping: Schema.optionalKey(
     Schema.Struct({

@@ -14,7 +14,7 @@ const order = {
   createdAt: '2026-12-01T08:00:00.000Z',
   history: [
     { after: 'Vytvořeno', at: '2026-12-01T08:00:00.000Z', kind: 'CREATED' },
-    { after: 'Dokončeno', at: '2026-12-15T10:00:00.000Z', kind: 'STATUS' },
+    { after: 'Dokončená', at: '2026-12-18T10:00:00.000Z', kind: 'STATUS' },
   ],
   id: 'o1',
   lines: [
@@ -33,10 +33,15 @@ const order = {
   status: 'DELIVERED',
   totalMinor: 100,
   totalVatMinor: 17,
-  updatedAt: '2026-12-15T10:00:00.000Z',
+  updatedAt: '2026-12-18T10:00:00.000Z',
   withdrawalInstructionProvided: true,
 };
-const state = decodeState({ ...catalogInput, orders: [order] });
+const erpState = {
+  erpDocumentId: 'erp-1',
+  observedAt: '2026-12-18T09:00:00.000Z',
+  shipments: [{ deliveredAt: '2026-12-15T10:00:00.000Z' }],
+};
+const state = decodeState({ ...catalogInput, orders: [{ ...order, erpState }] });
 
 const submittedAt = DateTime.makeUnsafe('2026-12-29T10:00:00.000Z');
 const command = Schema.decodeUnknownSync(SubmitStorefrontWithdrawalCommandSchema)({
@@ -83,20 +88,33 @@ it.live('records one withdrawal per order, hides foreign order details and keeps
       const rows = yield* db.transaction((transaction) => readStorefrontWithdrawals(transaction, scope));
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({
-        customerEmail: 'jana@example.cz',
+        customerEmail: 'JANA@example.cz',
         customerName: 'Jana Nováková',
         deadlineAt: '2026-12-29',
         deadlineState: 'TIMELY',
+        deliveryDate: '2026-12-15',
         orderId: order.id,
         orderNumber: 'OBJ-2026-0030',
       });
       expect(iso(rows[0]?.submittedAt)).toBe('2026-12-29T10:00:00.000Z');
       expect(rows[0]?.declarationText).toContain('Jméno a příjmení: Jana Nováková');
+      expect(rows[0]?.declarationText).toContain('E-mail: JANA@example.cz');
       expect(rows[0]?.declarationText).toContain('Datum a čas odeslání: 29. 12. 2026 11:00');
       expect(rows[0]?.declarationText).toContain('Tímto odstupuji od kupní smlouvy');
       // Another company's order number is the same generic refusal, never foreign data.
       const foreignScope = { legalEntityId: randomUUID(), tenantId: randomUUID() };
       expect(yield* submit(db, foreignScope)).toStrictEqual({ outcome: 'NOT_VERIFIED' });
+    }),
+  ),
+);
+
+it.live('records a completed order without proof of receipt for deadline review', () =>
+  withMerchandise(decodeState({ ...catalogInput, orders: [order] }), ({ db, scope }) =>
+    Effect.gen(function* missingReceipt() {
+      expect(yield* submit(db, scope)).toMatchObject({
+        deadlineState: 'UNKNOWN_DELIVERY_DATE',
+        outcome: 'RECORDED',
+      });
     }),
   ),
 );

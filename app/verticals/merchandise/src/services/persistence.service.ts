@@ -3926,7 +3926,7 @@ const checkedStorefrontUnit = (
   market: OrderMarket | undefined,
   input: MerchandiseCommandInput,
   options: { readonly dryRun: boolean; readonly recordOf: OrderedRecords },
-): SellableUnit & AcceptedCut => {
+): SellableUnit & AcceptedCut & Pick<OrderLine, 'availabilityAtOrder'> => {
   const { dryRun, recordOf } = options;
   const sellable = sellableUnitOf(state.products, recordOf, line, input);
   if ('issue' in sellable) {
@@ -3961,7 +3961,8 @@ const checkedStorefrontUnit = (
     return cutCheck;
   }
   const { cut } = cutCheck;
-  const quantity = applyStockDelta(requested.metres.get(key) ?? 0, orderDebitQuantity(line.quantity, cut));
+  const previous = requested.metres.get(key) ?? 0;
+  const quantity = applyStockDelta(previous, orderDebitQuantity(line.quantity, cut));
   requested.metres.set(key, quantity);
   // A zero or missing owner price is never sellable, whatever price the storefront claims it saw.
   if (!Number.isSafeInteger(unit.netPriceMinor) || unit.netPriceMinor <= 0) {
@@ -4021,7 +4022,16 @@ const checkedStorefrontUnit = (
       },
     };
   }
-  return { ...resolved, ...cutCheck };
+  if (input.akrosStorefront !== true) {
+    return { ...resolved, ...cutCheck };
+  }
+  // Earlier lines for this variant have first claim on its balance. Accepted cuts already fit whole bars.
+  const inStock = Math.min(line.quantity, Math.max(0, applyStockDelta(unit.stock, -previous)));
+  return {
+    ...resolved,
+    ...cutCheck,
+    availabilityAtOrder: { backordered: applyStockDelta(line.quantity, -inStock), inStock },
+  };
 };
 
 /**
@@ -5143,12 +5153,12 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
         issues.push(resolved.issue);
         return;
       }
-      const { cut, product, tax, unit, wholeBarLedger } = resolved;
+      const { availabilityAtOrder, cut, product, tax, unit, wholeBarLedger } = resolved;
       // The line keeps the names the shopper's language showed; Czech where the product has none in it.
       const variant = product.variants?.find((candidate) => candidate.id === unit.variantId);
       const variantNames = variant?.localized;
       measurements.push(parcelMeasurement(product, variant, cut?.cutLengthMm, line.quantity));
-      const pricing = {
+      const base = {
         productId: product.id,
         productName: displayNameOf(product, value.locale),
         quantity: normalizeQuantity(line.quantity),
@@ -5158,6 +5168,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
         ...tax,
         ...customerGroupPriceFields(unit.customerGroupPrice),
       } satisfies OrderLine;
+      const pricing = availabilityAtOrder === undefined ? base : { ...base, availabilityAtOrder };
       const discounted =
         unit.dealerDiscount === undefined ? pricing : { ...pricing, dealerDiscount: unit.dealerDiscount };
       const priced = cut === undefined ? discounted : { ...discounted, cut };
