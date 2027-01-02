@@ -342,7 +342,7 @@ const imageHosts = (): Set<string> =>
       .filter(Boolean),
   ]);
 /** Only images next/image can serve: same-origin "/…" paths or https on a configured host. */
-const safeImage = (v: string | undefined): string | undefined => {
+export const safeImage = (v: string | undefined): string | undefined => {
   const src = text(v).trim();
   if (!src) {
     return undefined;

@@ -1,10 +1,12 @@
 import type {
   AvailabilitySetItem,
   AvailabilitySetRequest,
+  AvailabilityStockCoverage,
 } from '@app/availability-contracts/current-availability-values';
 import { BigDecimal, Match, Option } from 'effect';
 
 import type { AvailabilityCurrentDecision } from '../../shared/domain/availability-currentness.ts';
+import type { AvailabilityOwnerQualification } from '../../shared/domain/availability-decision.ts';
 
 type SetQuestion = AvailabilitySetRequest['items'][number];
 
@@ -20,8 +22,8 @@ const canonicalAmount = (amount: BigDecimal.BigDecimal): string => {
 };
 
 /** Sum of proven reusable quantity over every Position that is not marked UNUSABLE, in canonical exact decimal. */
-const availableAmount = (decision: AvailabilityCurrentDecision['decision']): string => {
-  const amounts = decision.evidence.ownerQualification.positions.flatMap((position) =>
+export const availableAmount = (positions: AvailabilityOwnerQualification['positions']): string => {
+  const amounts = positions.flatMap((position) =>
     position.usability === 'UNUSABLE'
       ? []
       : Match.value(position.reusableQuantity).pipe(
@@ -33,11 +35,25 @@ const availableAmount = (decision: AvailabilityCurrentDecision['decision']): str
   return canonicalAmount(BigDecimal.sumAll(amounts));
 };
 
-const unknownItem = (question: SetQuestion): AvailabilitySetItem => ({ ...question, state: 'UNKNOWN' });
+const unknownItem = (question: SetQuestion): AvailabilitySetItem =>
+  question.requiredAmount === undefined
+    ? { ...question, state: 'UNKNOWN' }
+    : { ...question, coverage: 'UNVERIFIABLE', state: 'UNKNOWN' };
+
+export const coverageOf = (
+  outcome: Exclude<AvailabilityCurrentDecision['decision']['outcome'], 'INDETERMINATE'>,
+  available: string,
+): AvailabilityStockCoverage => {
+  if (outcome === 'AVAILABLE') {
+    return 'COVERED';
+  }
+  return available === '0' ? 'SOLD_OUT' : 'INSUFFICIENT';
+};
 
 /**
  * Maps one currentness pipeline answer to the public set answer for its Selection and Unit. Only an owner-verified
- * current, determinate decision states stock; uncertainty carries no count. UNKNOWN also carries no amount.
+ * current, determinate decision states stock; uncertainty carries no count. UNKNOWN also carries no amount. An item with
+ * a required amount was decided for that whole amount, so too little stock is still stock: IN_STOCK, but INSUFFICIENT.
  */
 export const availabilitySetItem = (
   question: SetQuestion,
@@ -49,10 +65,13 @@ export const availabilitySetItem = (
       if (value.currentness !== 'OWNER_VERIFIED_CURRENT' || value.decision.outcome === 'INDETERMINATE') {
         return unknownItem(question);
       }
-      return {
-        ...question,
-        available: { amount: availableAmount(value.decision), unitRef: question.unitRef },
-        state: value.decision.outcome === 'AVAILABLE' ? 'IN_STOCK' : 'OUT_OF_STOCK',
-      };
+      const { outcome } = value.decision;
+      const amount = availableAmount(value.decision.evidence.ownerQualification.positions);
+      const available = { amount, unitRef: question.unitRef };
+      if (question.requiredAmount === undefined) {
+        return { ...question, available, state: outcome === 'AVAILABLE' ? 'IN_STOCK' : 'OUT_OF_STOCK' };
+      }
+      const coverage = coverageOf(outcome, amount);
+      return { ...question, available, coverage, state: coverage === 'SOLD_OUT' ? 'OUT_OF_STOCK' : 'IN_STOCK' };
     },
   });

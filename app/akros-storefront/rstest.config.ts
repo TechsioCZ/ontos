@@ -16,6 +16,7 @@ const serverPages = [
   "tests/component/boot-landing.test.tsx",
   "tests/component/category-content-preservation.test.tsx",
   "tests/component/customer-price-outage.test.tsx",
+  "tests/component/homepage-sections.test.tsx",
   "tests/component/ontos-catalog-pages.test.tsx",
   "tests/component/ontos-product-news-pages.test.tsx",
   "tests/component/product-detail-page.test.tsx",

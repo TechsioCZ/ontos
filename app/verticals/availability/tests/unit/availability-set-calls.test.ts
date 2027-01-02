@@ -254,6 +254,40 @@ describe('Availability set owner calls', () => {
     }),
   );
 
+  it.effect('proves whether stock covers the whole required amount of each Variant, in the same owner calls', () =>
+    Effect.gen(function* requiredCoverage() {
+      // Variant 4 is only ordered on demand: known to Inventory, stocked nowhere. Variant 5 has no stock binding.
+      const amounts = new Map([
+        [1, '10'],
+        [2, '9'],
+        [3, '0'],
+        [6, '250.5'],
+      ]);
+      const world: SetWorld = {
+        factsOf: (variant) => (variant === 4 ? { onHand: '0', unstocked: true } : { onHand: amounts.get(variant) }),
+      };
+      const answered = yield* answerSet(listing, { ...world, requiredAmount: '10' });
+      expect(
+        answered.response.items.map(({ available, coverage, requiredAmount, state }) => [
+          coverage,
+          available?.amount,
+          requiredAmount,
+          state,
+        ]),
+      ).toEqual([
+        ['COVERED', '10', '10', 'IN_STOCK'],
+        ['INSUFFICIENT', '9', '10', 'IN_STOCK'],
+        ['SOLD_OUT', '0', '10', 'OUT_OF_STOCK'],
+        ['SOLD_OUT', '0', '10', 'OUT_OF_STOCK'],
+        ['UNVERIFIABLE', undefined, '10', 'UNKNOWN'],
+        ['COVERED', '250.5', '10', 'IN_STOCK'],
+      ]);
+      const plain = yield* answerSet(listing, world);
+      expect(answered.calls).toEqual(plain.calls);
+      expect(plain.response.items.every((item) => !('coverage' in item || 'requiredAmount' in item))).toBe(true);
+    }),
+  );
+
   it.effect('answers UNKNOWN for all when an owner is down', () =>
     Effect.gen(function* outage() {
       for (const down of ['backendConfiguration', 'binding', 'selectionMeaning', 'assortment'] as const) {

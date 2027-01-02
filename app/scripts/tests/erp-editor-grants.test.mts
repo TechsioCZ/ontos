@@ -273,6 +273,10 @@ it.layer(NodeServices.layer)((suite) => {
         'commerce.inventory.stock-position.receive',
         'commerce.inventory.stock-position.issue',
         'commerce.inventory.inventory-effect.read-outcome',
+        // The stock of the homepage sections' preview (#2466).
+        'commerce.inventory.stock-position.list-relevant',
+        'commerce.inventory.stock-position.read-availability-evidence',
+        'commerce.inventory.stock-sharing-eligibility.resolve',
       ];
       expect(companyCells.filter(({ capabilityKey }) => capabilityKey.startsWith('commerce.inventory.'))).toEqual(
         stockKeys.map((capabilityKey) => ({ capabilityKey, mode: 'run', selector: { _tag: 'all' } })),

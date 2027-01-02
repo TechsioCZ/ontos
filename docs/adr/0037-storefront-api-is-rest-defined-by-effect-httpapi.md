@@ -587,6 +587,23 @@ all of them. Only a `suggestions` request fills the field.
 This addition is scoped to the demo branch. No route, permission, grant, header, error or required field changes,
 and existing requests and answers stay as they are.
 
+## Amendment, 1 January 2027: homepage sections on the demo branch
+
+> **Status.** `accepted`. Product owner Petr Glaser approved the route on 1 January 2027; the approval was relayed to the
+> implementing agent in its task for issue #2466.
+
+`GET /storefront/v1/merchandise/homepage-sections` (`storefront-merchandise.homepage-sections`) answers the sections of
+stock-variant cards a storefront's homepage shows now in the market named by `marketId`. The edge states the domain
+from the admitted storefront application and the customer from the portal session it has proven; the storefront names
+neither. Without `Ontos-Customer-Session` the answer is a guest's, and a presented session the realm does not admit
+answers `401` `CUSTOMER_SESSION_INVALID`, never a guest's answer. Merchandise resolves every request anew.
+
+A company's buyer uses the same shop, so there is no B2B answer: the cards, their order and the stated price are the
+public ones for every caller. The storefront reads a signed-in customer's or company's own price from the existing
+`portal-account/catalog-page-prices` and shows no amount where that price is withheld.
+
+This addition is scoped to the demo branch. No existing route, field, permission, header or error changes.
+
 ## Amendment, 1 January 2027: parcel measurements from the ERP on the demo branch
 
 > **Status.** Follows the product owner's decision of 1 January 2027 on issue #2511 that Symmy sends weights and

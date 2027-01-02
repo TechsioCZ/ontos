@@ -11,6 +11,7 @@ import { ReadPermissionDenied, TrustedPrincipalContextSchema } from '@app/core-r
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { OperationalScope } from '@app/core-runtime';
 import type { CallOutcome } from '@app/core-runtime/sdk';
+import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import { CatalogToStockBindingAnswerSchema } from '@app/inventory/api/catalog-to-stock-binding-resolution';
 import { CurrentRelevantStockPositionSetAnswerSchema } from '@app/inventory/api/current-relevant-stock-position-set';
 import { CurrentStockEvidenceForAvailabilityAnswerSchema } from '@app/inventory/api/current-stock-evidence-for-availability';
@@ -20,7 +21,11 @@ import { CurrentStorefrontApplicationResponseSchema } from '@app/storefront-regi
 import { DateTime, Effect, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { admitsStorefront, runPublicationAvailability } from '../../src/api/publication-availability.read.ts';
+import {
+  admitsStorefront,
+  publicationAvailabilityCalls,
+  runPublicationAvailability,
+} from '../../src/api/publication-availability.read.ts';
 import { publicationAvailabilityService } from '../../src/services/publication-availability.service.ts';
 import type { PublicationAvailabilityExecution } from '../../src/services/publication-availability.service.ts';
 import { inventoryReadsOf } from '../support/availability-inventory-reads.ts';
@@ -286,6 +291,28 @@ const registered = ({ channels = ['B2B'], storefrontApplicationId = request.stor
     tenantId,
   });
 
+/** The scope Core builds for a call another module relays. */
+const relayed = (appId: string, scope: OperationalScope = sessionScope) =>
+  trustVerifiedGatewayPrincipalContext(scope, 'a'.repeat(64), undefined, {
+    appId,
+    buildMarker: 'test-build',
+    principalId: sessionScope.principalId,
+  });
+
+/** Whether the read admits the scope, and which owners it asks when the first one does not answer. */
+const askedFrom = Effect.fnUntraced(function* askedFrom(scope: OperationalScope) {
+  const standIn = makeExecutionStandIn(publicationAvailabilityCalls, {
+    answers: { market: () => Effect.succeed(unavailable) },
+    operationAt: DateTime.makeUnsafe(at),
+    services: () => ({}),
+  });
+  const result = yield* runPublicationAvailability(request, { call: standIn.call, scope }).pipe(Effect.result);
+  return {
+    admitted: Result.isSuccess(result),
+    calls: standIn.steps.flatMap((step) => (step.kind === 'call' ? [step.name] : [])),
+  };
+});
+
 describe('Publication availability', () => {
   it.effect('leaves an offer out only on an owner statement that nobody may get it', () =>
     Effect.gen(function* verify() {
@@ -365,7 +392,39 @@ describe('Publication availability', () => {
     }).pipe(withStandInDatabaseClock),
   );
 
-  it.effect('asks no owner for a person or a key: only the builder names a Storefront Application', () =>
+  it.effect('states coverage of the whole asked amount, with the stock that proves it', () =>
+    Effect.gen(function* verify() {
+      const cases = [
+        ['5', { available: { amount: '5', unitRef }, coverage: 'COVERED', outcome: 'AVAILABLE' }],
+        ['1', { available: { amount: '1', unitRef }, coverage: 'INSUFFICIENT', outcome: 'UNAVAILABLE' }],
+        ['0', { available: { amount: '0', unitRef }, coverage: 'SOLD_OUT', outcome: 'UNAVAILABLE' }],
+      ] as const;
+      for (const [onHand, expected] of cases) {
+        const answer = yield* answerOf({ ...execution(), inventory: inventoryReadsOf(stocked(onHand)) });
+        expect(answer).toMatchObject({ ...expected, requiredAmount: '2' });
+      }
+      const unverifiable = yield* answerOf(execution({ market: unavailable }));
+      expect(unverifiable).toMatchObject({ coverage: 'UNVERIFIABLE', outcome: 'INDETERMINATE', requiredAmount: '2' });
+      expect(unverifiable).not.toHaveProperty('available');
+      // Whatever the stock, an offer nobody may get has no coverage.
+      expect(yield* answerOf(execution({ purchase: purchase('NOT_ELIGIBLE') }))).not.toHaveProperty('coverage');
+    }).pipe(withStandInDatabaseClock),
+  );
+
+  it.effect('answers the staff member Merchandise relays, and no other subject or relay', () =>
+    Effect.gen(function* verify() {
+      // Its own rights answer: the Market is the first owner asked, and the Registry is not asked again.
+      expect(yield* askedFrom(relayed('merchandise'))).toEqual({ admitted: true, calls: ['market'] });
+      for (const refused of [
+        relayed('commerce-search'),
+        relayed('merchandise', { ...sessionScope, authMethod: 'api_key', trustedStorefrontId: 'shop-cz' }),
+      ]) {
+        expect(yield* askedFrom(refused)).toEqual({ admitted: false, calls: [] });
+      }
+    }).pipe(withStandInDatabaseClock),
+  );
+
+  it.effect('asks no owner for a person or a key no admitted module relays', () =>
     Effect.gen(function* verify() {
       const callers = [
         sessionScope,
@@ -390,14 +449,14 @@ describe('Publication availability', () => {
         undefined,
         { appId: 'commerce-storefront-api', buildMarker: 'test-build', principalId: sessionScope.principalId },
       );
-      const asked = yield* Schema.decodeUnknownEffect(PublicationAvailabilityRequestSchema)({
+      const question = yield* Schema.decodeUnknownEffect(PublicationAvailabilityRequestSchema)({
         ...requestInput,
         channel: 'B2B',
       });
       const admission = (scope: OperationalScope, publication: Publication = {}) =>
         Effect.gen(function* run() {
           let registryAsked = 0;
-          const admitted = yield* admitsStorefront(asked, scope, () => {
+          const admitted = yield* admitsStorefront(question, scope, () => {
             registryAsked += 1;
             return Effect.succeed(ok(registered(publication)));
           });

@@ -33,6 +33,7 @@ const moduleFederationConfig: Parameters<typeof createModuleFederationConfig>[0]
     tsConfigPath: './tsconfig.mf-types.json',
   },
   exposes: {
+    './PageHomepageSections': './src/routes/[lang]/prodej/sekce-homepage/page.tsx',
     './PageOrders': './src/routes/[lang]/prodej/objednavky/page.tsx',
     './PageProductDetail': './src/routes/[lang]/provoz/produkty/[id]/page.tsx',
     './PageRecords': './src/routes/[lang]/provoz/produkty/page.tsx',

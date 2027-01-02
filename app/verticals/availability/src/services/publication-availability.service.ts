@@ -19,6 +19,7 @@ import { DateTime, Effect, Match, Option, Predicate, Schema } from 'effect';
 
 import type { AvailabilityOwnerFailure } from '../../shared/domain/availability-owner-ports.ts';
 import { qualifyAvailabilityPositions } from '../domain/availability-reusable-quantity.ts';
+import { availableAmount, coverageOf } from '../domain/availability-set-item.ts';
 import { validateAvailabilitySourceAuthority } from '../domain/availability-source-authority.ts';
 import { decideAvailabilityStock } from '../domain/availability-stock-decision.ts';
 import { availabilityInventoryEvidenceService } from './availability-inventory-evidence.service.ts';
@@ -52,6 +53,8 @@ type Outcome = PublicationAvailabilityResponse['outcome'];
 type Reason = PublicationAvailabilityResponse['reason'];
 
 interface Conclusion {
+  /** The stock a determinate outcome proved, in the Unit of the offer. */
+  readonly available?: NonNullable<PublicationAvailabilityResponse['available']>;
   /** The owners' next clock boundaries of the facts this conclusion rests on. */
   readonly boundaries?: readonly (DateTime.Utc | undefined)[];
   readonly outcome: Outcome;
@@ -221,10 +224,11 @@ const stockConclusion = Effect.fnUntraced(function* stockConclusion(
   if (Option.isNone(stock)) {
     return cannotTell();
   }
+  const qualified = qualifyAvailabilityPositions(positions, quantity.amount);
   const { outcome } = decideAvailabilityStock({
     positions: stock.value.positions,
     qualification: {
-      positions: qualifyAvailabilityPositions(positions, quantity.amount),
+      positions: qualified,
       set:
         set === undefined
           ? { _tag: 'UNPROVEN' }
@@ -237,7 +241,9 @@ const stockConclusion = Effect.fnUntraced(function* stockConclusion(
     outcome,
     reason: stockReasons[outcome],
   };
-  return conclusion;
+  return outcome === 'INDETERMINATE'
+    ? conclusion
+    : { ...conclusion, available: { amount: availableAmount(qualified), unitRef } };
 });
 
 const conclude = Effect.fnUntraced(function* conclude(
@@ -299,24 +305,31 @@ const conclude = Effect.fnUntraced(function* conclude(
   return { ...stock, boundaries: [...offerBoundaries, ...(stock.boundaries ?? [])] };
 });
 
+/** What the stock says about the whole asked amount, as the set read states it; an offer nobody may get has none. */
+const coverageAnswer = ({ available, outcome }: Conclusion, requiredAmount: string) => {
+  if (outcome === 'NOT_OFFERED') {
+    return {};
+  }
+  return outcome === 'INDETERMINATE' || available === undefined
+    ? { coverage: 'UNVERIFIABLE' as const, requiredAmount }
+    : { available, coverage: coverageOf(outcome, available.amount), requiredAmount };
+};
+
 export const publicationAvailabilityService = Effect.fn('publicationAvailabilityService')(
   function* publicationAvailabilityService(
     request: PublicationAvailabilityRequest,
     execution: PublicationAvailabilityExecution,
   ): Effect.fn.Return<PublicationAvailabilityResponse> {
     const observedAt = yield* trustedNow.pipe(Effect.orDie);
-    const {
-      boundaries = [],
-      outcome,
-      reason,
-    } = yield* conclude(request, execution, observedAt).pipe(
+    const conclusion = yield* conclude(request, execution, observedAt).pipe(
       Effect.catchTags({
         AvailabilityOwnerEvidenceUnavailable: () => Effect.succeed(cannotTell('OWNER_UNAVAILABLE')),
         AvailabilityOwnerEvidenceUnverifiable: () => Effect.succeed(cannotTell()),
       }),
     );
+    const { boundaries = [], outcome, reason } = conclusion;
     const [validUntil] = boundaries.filter(Predicate.isNotUndefined).toSorted(DateTime.Order);
-    const answer = { observedAt, outcome, reason };
+    const answer = { ...coverageAnswer(conclusion, request.quantity.amount), observedAt, outcome, reason };
     return validUntil === undefined || outcome === 'INDETERMINATE' ? answer : { ...answer, validUntil };
   },
 );
