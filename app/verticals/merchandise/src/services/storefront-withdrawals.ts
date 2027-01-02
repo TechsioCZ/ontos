@@ -94,9 +94,8 @@ export const submitStorefrontWithdrawal = Effect.fn('Merchandise.submitStorefron
     const order = yield* decodeOrderDocument(row.document).pipe(
       Effect.mapError((cause) => new MerchandiseStoreFailure({ cause, reason: 'Stored order does not decode' })),
     );
-    const email = command.customerEmail.trim().toLowerCase();
     const orderEmail = order.contact?.email?.trim().toLowerCase();
-    if (orderEmail === undefined || orderEmail === '' || orderEmail !== email) {
+    if (orderEmail !== command.customerEmail.toLowerCase()) {
       return { outcome: 'NOT_VERIFIED' };
     }
     const existingRows = yield* query(
@@ -114,29 +113,9 @@ export const submitStorefrontWithdrawal = Effect.fn('Merchandise.submitStorefron
 
     const submittedAtIso = DateTime.formatIso(input.now);
     const submittedAt = DateTime.toDateUtc(input.now);
-    const facts = {
-      billingCompany: order.billingCompany,
-      channel: order.channel,
-      erpState:
-        order.erpState === undefined
-          ? undefined
-          : {
-              shipments: (order.erpState.shipments ?? []).map((shipment) => ({
-                deliveredAt: shipment.deliveredAt,
-              })),
-            },
-      history: (order.history ?? []).map((entry) => ({
-        after: entry.after,
-        at: DateTime.formatIso(entry.at),
-        kind: entry.kind,
-      })),
-      lines: order.lines.map((line) => ({ cut: line.cut })),
-      status: order.status,
-      withdrawalInstructionProvided: order.withdrawalInstructionProvided,
-    } satisfies Parameters<typeof evaluateWithdrawalDeadline>[0];
-    const evaluation = evaluateWithdrawalDeadline(facts, submittedAtIso);
+    const evaluation = evaluateWithdrawalDeadline(order, submittedAtIso);
     const declarationText = withdrawalDeclarationText({
-      customerEmail: email,
+      customerEmail: command.customerEmail,
       customerName: command.customerName,
       orderNumber: order.number,
       submittedAtLabel: withdrawalTimestampLabel(submittedAtIso),
@@ -144,7 +123,7 @@ export const submitStorefrontWithdrawal = Effect.fn('Merchandise.submitStorefron
     const insert = {
       ...scope,
       createdAt: submittedAt,
-      customerEmail: email,
+      customerEmail: command.customerEmail,
       customerName: command.customerName,
       deadlineAt: evaluation.deadlineAt ?? null,
       deadlineReason: evaluation.deadlineReason,
