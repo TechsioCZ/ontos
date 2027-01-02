@@ -47,6 +47,14 @@ export const catalogHeads = merchandiseSchema.table.withRLS(
       .array()
       .default(sql`'{}'::text[]`)
       .notNull(),
+    /**
+     * By order series (`OBJ-2027-`): no number up to this one is given out, because ABRA already holds it from before a
+     * restore or from another copy of this database. Written by `scripts/zerops/order-number-floor.mts`; a trigger lets
+     * a floor only rise.
+     */
+    orderNumberFloors: jsonb('order_number_floors')
+      .default(sql`'{}'::jsonb`)
+      .notNull(),
     revision: integer('revision').default(0).notNull(),
     /**
      * The company's VAT rates as last read from Tax (`CompanyTaxRates`): the book with its effective periods and the
