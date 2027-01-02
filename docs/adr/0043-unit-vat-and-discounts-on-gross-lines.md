@@ -1,14 +1,16 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # ADR-0043 — Unit VAT and discounts on gross lines
 
+The Product Owner accepted Q1–Q3 on 2027-01-02 for the scope of #2482.
+
 The [product decision for #2482](https://github.com/TechsioCZ/ontos/issues/2482#issuecomment-8305681196)
 and its [quantity examples](https://github.com/TechsioCZ/ontos/issues/2482#issuecomment-8305924418)
-set the customer amounts. This proposal describes how the owners can produce and retain those
-amounts for this scope. It leaves [ADR-0029](0029-tax-launch-seller-regime-and-shipping-basis.md)
-in force, including its revision 2 defaults. It grants no deployment or tenant activation.
+set the customer amounts. This decision defines the target calculation for that scope.
+[ADR-0029](0029-tax-launch-seller-regime-and-shipping-basis.md) retains its revision 2 defaults.
+Adoption as a platform default and activation for AKROS remain outside this decision.
 
 ## Context
 
@@ -20,50 +22,64 @@ yields CZK 0.44 each. The same order line can therefore cost CZK 5.11 or CZK 5.1
 A Taxable Supply Unit identifies the supply. Splitting the purchase into a separate occurrence
 per piece would change the scope of discounts and would fail for a fraction of a metre.
 
-## Proposed decision
+## Decision
 
-Use a distinct, recorded calculation rule for this scope. Bind the pricing inputs, discounts,
-tax treatment and final amounts to the same purchase and original occurrences. Use exact inputs
-and keep the existing rules for eligibility, quantity normalization and price selection.
-Let `R` round half-up to CZK 0.01, `P` be the precise net price per pricing unit, `q` the quantity
-in that unit and `r` the VAT rate in percent.
+### Q1 — Record the calculation version and when it takes effect
+
+Version this calculation separately. Record the effective date and time of each version so the
+history shows exactly when the rule changed. Keep the ADR acceptance date separate from the
+effective time of the calculation. Each accepted order retains the version actually used and
+the accepted amounts. A later rule change leaves earlier orders and their versions untouched.
+
+### Q2 — Calculate unit VAT before discounts and verify the final split at commitment
+
+Bind the price, quantity, discounts, tax treatment and final amounts to the same purchase and
+original occurrences. Keep the existing rules for eligibility, quantity normalization and price
+selection. Let `R` round half-up to CZK 0.01, `P` be the precise net price per pricing unit,
+`q` the quantity in that unit and `r` the VAT rate in percent.
 
 1. **Establish the gross line before discounts.** [Pricing](../contexts/commerce/CONTEXT.md#commerce-domains)
-   selects the price and quantity tier. TAX supplies the applicable treatment and Unit VAT
-   `U = R(P × r / 100)`. The original gross is `G₀ = R((P + U) × q)`. For measured goods,
-   `q` is the total length on the line. Use the full precision of `P` for both VAT and quantity.
-   A [Display Price](0036-display-price-before-a-cart.md) cannot replace the calculation inputs.
-   TAX can supply the preliminary amounts from the selected Price before Pricing publishes its
-   final result. They provide no commitment or authority to accept the order.
+   selects the price and quantity tier. TAX supplies Pricing with the applicable treatment and
+   Unit VAT `U = R(P × r / 100)`. Pricing calculates the original gross `G₀ = R((P + U) × q)`.
+   For measured goods, `q` is the total length on the line. Use the full precision of `P` for
+   both VAT and quantity. A [Display Price](0036-display-price-before-a-cart.md) cannot replace
+   the calculation inputs.
 2. **Apply discounts to gross amounts.** For B2B and B2C, Pricing rounds the individual
    discount on the eligible gross line and subtracts it once. [Promotion](../contexts/promotion/GLOSSARY.md#monetary-meaning)
    applies eligible product benefits before the selected cart benefit. Apply `R` to each discount
-   amount on its target before subtraction. Each subsequent benefit uses the remaining eligible gross.
-   An individual discount consumes no voucher slot. The ordinary pre-tax discount basis and
+   amount on its target before subtraction. Each subsequent benefit uses the remaining eligible
+   gross. Promotion allocates the cart benefit under Q3. An individual discount consumes no
+   voucher slot. The ordinary pre-tax discount basis and
    [exact benefit convention](https://github.com/TechsioCZ/ontos/issues/1169#issuecomment-6033552848)
    still apply outside this scope.
-3. **Conserve the cart benefit.** Allocate a single rounded cart grant proportionally to positive
-   eligible lines. Retain the exact proportions. Assign whole hellers by largest remainder with
-   ascending Purchase Demand Occurrence identity for ties. Never exceed a line's remaining amount.
-   For a one-heller grant on two equal, undiscounted lines, only the recipient of the heller
-   switches to VAT calculated from the reduced gross.
-4. **Preserve each final gross line amount.** Call the gross after all reductions `G`.
-   If `G = G₀`, TAX uses `VAT = R(U × q)`, including when the discount rounds to zero.
+3. **Preserve each final gross line amount.** Call the gross after all reductions `G`.
+   If `G = G₀`, TAX keeps `VAT = R(U × q)`, including when the discount rounds to zero.
    If `G < G₀`, TAX extracts VAT once from the discounted line using `VAT = R(G × r / (100 + r))`.
    In both cases `NET = G − VAT`. This preserves the gross and VAT when a fractional quantity
    produces a one-heller difference. A fully discounted line has zero NET and VAT. A seller
    with non-payer treatment retains zero VAT. Sum the resulting bases and VAT by rate without
    re-rounding or transferring VAT between lines.
-5. **Publish and verify once.** TAX supplies the split to Pricing. Pricing publishes the matching
-   Line Commercial Value in NET. Preserve the gross saving and explain the signed net change using
-   `ΔNET + ΔVAT = G − G₀`. The final Tax Decision verifies the same treatment, inputs and NET
-   against that split. If these facts disagree, the candidate cannot be accepted. A changed
-   treatment requires a consistent new calculation before acceptance. The preliminary basis
-   cannot replace the decision at [Order Commitment Time](0027-launch-order-tax-fixed-at-commitment-time.md).
-6. **Keep the accepted amounts.** Shipping retains its separate source basis, allocation and
+4. **Publish and verify the split.** TAX supplies the split to Pricing. Pricing publishes the
+   matching Line Commercial Value in NET. Preserve the gross saving and explain the signed net
+   change using `ΔNET + ΔVAT = G − G₀`. At [Order Commitment Time](0027-launch-order-tax-fixed-at-commitment-time.md),
+   TAX verifies the treatment, inputs and final NET and VAT against the same gross line amount.
+   A mismatch requires a consistent new calculation before acceptance. Only the final split
+   enters the order. The unit VAT used before discounts is never added a second time.
+5. **Keep the accepted amounts.** Shipping retains its separate source basis, allocation and
    per-rate VAT rounding under ADR-0029. Checkout adds VAT exactly once. Order checks the same
-   NET, VAT and payable and retains the rule used. Payment, confirmations, administration and
-   export consume the accepted amounts. Earlier orders retain their original amounts and rules.
+   NET, VAT and payable and retains the version under Q1. Payment, confirmations, administration
+   and export consume the accepted amounts.
+
+### Q3 — Allocate one rounded cart discount by largest remainder
+
+Promotion rounds the cart discount once and distributes it in proportion to each eligible
+line's remaining positive gross amount. Retain the exact shares. Assign the whole hellers in
+each share first, then assign the remaining hellers in descending order of fractional remainder.
+Break ties by ascending stable Purchase Demand Occurrence ID, independent of display order.
+
+The shares must sum to the granted discount and stay within each line's remaining amount.
+For a one-heller discount on two equal, undiscounted lines, only the recipient of the heller
+switches to VAT calculated from the reduced gross. This allocation moves no VAT between lines.
 
 ## Consequences
 
