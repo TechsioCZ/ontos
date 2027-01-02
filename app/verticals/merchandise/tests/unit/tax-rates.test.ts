@@ -16,6 +16,7 @@ import {
   Duration,
   Effect,
   Fiber,
+  Logger,
   Option,
   Ref,
   Result,
@@ -970,6 +971,43 @@ it.effect('remembers a fixed number of refused callers: the oldest one is droppe
     expect(yield* Ref.get(asked)).toHaveLength(filled);
     yield* attempt(0);
     expect(yield* Ref.get(asked)).toHaveLength(filled + 1);
+  }),
+);
+
+const { delegatedByPrincipalId, trustedStorefrontId } = TrustedPrincipalContextSchema.fields;
+const agentOf = Schema.decodeUnknownSync(delegatedByPrincipalId)(randomUUID());
+const storefront = Schema.decodeUnknownSync(trustedStorefrontId)('shop');
+
+it.effect('a refused service account, workload or storefront is an error in the log, a refused person a warning', () =>
+  Effect.gen(function* refusalLevels() {
+    const levelOf = Effect.fn('levelOf')(function* levelOf(subject: Partial<OperationalScope>) {
+      const { refused, release, source } = yield* refusedAndAdmitted;
+      yield* Deferred.succeed(release, true);
+      const scope: OperationalScope = { ...refused, ...subject };
+      const lines: { readonly level: string; readonly text: string }[] = [];
+      const capture = Logger.make((options) => {
+        lines.push({ level: options.logLevel, text: JSON.stringify(Logger.formatStructured.log(options)) });
+      });
+      yield* currentTaxRateBook(scope).pipe(
+        Effect.provideService(TaxRateSource, source),
+        Effect.provideService(Logger.CurrentLoggers, new Set([capture])),
+        Effect.flip,
+      );
+      // Neither line names the caller.
+      for (const { text } of lines) {
+        expect(text).not.toContain(scope.principalId);
+        expect(text).not.toContain(scope.authContextRef);
+      }
+      return lines.map(({ level }) => level);
+    });
+    expect(yield* levelOf({ authMethod: 'session' })).toEqual(['Warn']);
+    // A signed-in customer of a storefront is a person too.
+    expect(yield* levelOf({ authMethod: 'session', trustedStorefrontId: storefront })).toEqual(['Warn']);
+    expect(yield* levelOf({ authMethod: 'oauth_connection' })).toEqual(['Warn']);
+    expect(yield* levelOf({ authMethod: 'oauth_connection', delegatedByPrincipalId: agentOf })).toEqual(['Error']);
+    expect(yield* levelOf({ authMethod: 'api_key' })).toEqual(['Error']);
+    expect(yield* levelOf({ authMethod: 'api_key', trustedStorefrontId: storefront })).toEqual(['Error']);
+    expect(yield* levelOf({ authMethod: 'system' })).toEqual(['Error']);
   }),
 );
 

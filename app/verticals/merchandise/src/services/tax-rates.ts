@@ -746,12 +746,23 @@ const settleLostRefresh = Effect.fn('Merchandise.settleTaxRatesRefresh')(functio
   yield* Deferred.fail(refresh.done, lost);
 });
 
-/** Says why a refresh got no answer: a refusal of the call is logged loudly, it is an outage of the price guard. */
-const logFailedRefresh = (failure: TaxRatesFailure) => {
+/** A person: a session, support acting as one, or a connection acting as the person itself (not as its agent). */
+const isPerson = ({ authMethod, delegatedByPrincipalId }: OperationalScope) =>
+  authMethod === 'session' ||
+  authMethod === 'support_impersonation' ||
+  (authMethod === 'oauth_connection' && delegatedByPrincipalId === undefined);
+
+/**
+ * Says why a refresh got no answer: a refusal of the call is logged loudly, it is an outage of the price guard. So is
+ * a refused service account, workload or storefront (a broken setup or release); one refused person is a warning.
+ */
+const logFailedRefresh = (failure: TaxRatesFailure, scope: OperationalScope) => {
   if (failure.kind === 'CALLER') {
-    return Effect.logWarning('This caller was refused a call to Tax; the stored VAT rates serve this read').pipe(
-      Effect.annotateLogs({ reason: failure.refusal ?? 'unknown' }),
-    );
+    return (
+      isPerson(scope)
+        ? Effect.logWarning('This person was refused a call to Tax; the stored VAT rates serve this read')
+        : Effect.logError('A service account or workload was refused a call to Tax; the stored VAT rates serve it')
+    ).pipe(Effect.annotateLogs({ authMethod: scope.authMethod, reason: failure.refusal ?? 'unknown' }));
   }
   if (failure.kind === 'REFUSED') {
     return Effect.logWarning('Tax is not installed for the company: nothing of it sells until it is');
@@ -791,7 +802,7 @@ const runRefresh = Effect.fn('Merchandise.runTaxRatesRefresh')(function* runRefr
     ),
   );
   if (Result.isFailure(read)) {
-    yield* logFailedRefresh(read.failure);
+    yield* logFailedRefresh(read.failure, scope);
   }
   const at = yield* DateTime.now;
   if (Result.isFailure(read) && read.failure.kind === 'CALLER') {
@@ -844,8 +855,8 @@ const refreshInBackground = (scope: OperationalScope) =>
   pausedRefusal(scope).pipe(Effect.flatMap((paused) => (Option.isSome(paused) ? Effect.void : refreshOf(scope))));
 
 /**
- * The outcome of the company's refresh; a caller that pauses after its own refusal gets that refusal at once. One that was refused for another caller says nothing about this one, so this
- * caller then asks with its own right.
+ * The outcome of the company's refresh; a caller that pauses after its own refusal gets that refusal at once. One that
+ * was refused for another caller says nothing about this one, so this caller then asks with its own right.
  */
 const refreshOutcome = (scope: OperationalScope, explicit = false): Effect.Effect<FetchedTaxRates, TaxRatesFailure> =>
   pausedRefusal(scope).pipe(
