@@ -7,6 +7,10 @@ import {
   bulkOwnerActionAuditEvidence,
   BulkOwnerActionAuditEvidenceSchema,
 } from '@app/shared-contracts/bulk-owner-action';
+import { addContactPointAction } from '../../src/actions/add-contact-point.action.ts';
+import { addContactPointsBulkAction } from '../../src/actions/add-contact-points-bulk.action.ts';
+import { updatePartiesBulkAction } from '../../src/actions/update-parties-bulk.action.ts';
+import { updatePartyAction } from '../../src/actions/update-party.action.ts';
 import { partyRegistryRegisteredWorkloadCalls } from '../../src/registered-workload-calls.ts';
 import {
   bulkOwnerActionItemEvidenceHash,
@@ -93,4 +97,23 @@ it('lets a source writer ask Privacy about the items of a bulk Party Action in o
       (call) => call.entrypointKey === provider && call.sourceWorkloadKey === 'party.registry.source-write',
     ),
   ).toHaveLength(1);
+});
+
+it('opens a bulk contact or name command to nobody its single command does not serve', () => {
+  for (const [bulk, single] of [
+    [addContactPointsBulkAction.descriptor, addContactPointAction.descriptor],
+    [updatePartiesBulkAction.descriptor, updatePartyAction.descriptor],
+  ] as const) {
+    expect(bulk.accessWorkload?.workloads).toEqual(single.accessWorkload?.workloads);
+    // No caller may act for somebody else through it, and no Role level includes it: only a sensitive grant by name does.
+    expect('accessActor' in bulk).toBe(false);
+    expect(bulk.accessDeclaration).toMatchObject({
+      modes: single.accessDeclaration?.modes,
+      placement: single.accessDeclaration?.placement,
+      risk: 'sensitive',
+    });
+    expect(single.accessDeclaration?.risk).toBe('sensitive');
+    expect(bulk.legalEntityScope).toBe(single.legalEntityScope);
+    expect(bulk.policies).toEqual(single.policies);
+  }
 });
