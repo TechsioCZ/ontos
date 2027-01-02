@@ -671,6 +671,9 @@ importers:
       '@app/merchandise-storefront-contracts':
         specifier: workspace:*
         version: link:../packages/merchandise-storefront-contracts
+      '@app/party-registry':
+        specifier: workspace:*
+        version: link:../verticals/party-registry
       '@app/pricing-contracts':
         specifier: workspace:*
         version: link:../packages/pricing-contracts

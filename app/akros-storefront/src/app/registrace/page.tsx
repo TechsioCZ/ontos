@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
 
+import { akrosRegistrationIntro } from "@/brand/akros-copy";
+import { getBrandId } from "@/brand/market-policy";
 import { AuthPageLink, RegistrationForm } from "@/components/auth-form";
 import { StorefrontWideShell } from "@/components/storefront-shell";
 import { getDictionary } from "@/ontos/active-market";
@@ -30,7 +32,7 @@ const RegistrationPage = async ({
         <div className="sf-registration-card">
           <header>
             <h1>{copy.registrationHeading}</h1>
-            <p>{copy.registrationIntro}</p>
+            <p>{getBrandId() === "akros" ? akrosRegistrationIntro : copy.registrationIntro}</p>
           </header>
           <RegistrationForm />
           <p>

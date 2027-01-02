@@ -1,4 +1,6 @@
 import "server-only";
+import { normalizeContactPhone } from "@app/party-registry/domain/contact-phone-normalization";
+import { getBrandId } from "@/brand/market-policy";
 import { Effect, Option, Schema } from "effect";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
@@ -337,8 +339,13 @@ export const registrationInput = (
     password: registration.password,
   };
   const phone = registration.phone?.trim() ?? "";
-  if (company !== undefined && phone === "") {
+  const akros = getBrandId() === "akros";
+  if ((akros || company !== undefined) && phone === "") {
     throw new RequestError(400, t.auth.phoneRequired);
+  }
+  // Check the same Party contract as Commerce before the route can file a B2B lead.
+  if (akros && !normalizeContactPhone(phone, phone.startsWith("+") ? undefined : "CZ").ok) {
+    throw new RequestError(400, t.checkout.validation.phone);
   }
   if (phone !== "") {
     enrollment.phone = phone;
