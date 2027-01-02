@@ -8,7 +8,8 @@
  * installed workspace, so shared dependencies load once. When the unit's API bundle carries a credential store copy,
  * the entry also re-exports that copy's claim, which the host calls before the unit serves
  * (`hosted-credential-claim.mts`); the build fails if anything the unit serves carries a copy no host can claim.
- * It also writes the API bundle in ASCII, which halves the memory its source text takes (`asciiSource`).
+ * It also writes the API bundle in ASCII, which halves the memory its source text takes (`asciiSource`), and lets all
+ * its CommonJS importers of one module share one view of it (`sharedCommonJsViews`).
  *
  *   node scripts/zerops/owner-entry.mts <unit directory> [...]
  */
@@ -150,6 +151,31 @@ export const asciiSource = (source: string): string | undefined =>
         wide === undefined ? match : unicodeEscapes(wide),
       );
 
+/** esbuild's helper as it writes it: a new object with one getter per export, each time a CommonJS file requires an ES module. */
+const COPIED_VIEW = 'var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);';
+const SHARED_VIEW = [
+  'var __commonJsViews = /* @__PURE__ */ new WeakMap();',
+  'var __toCommonJS = (mod) => {',
+  '  let view = __commonJsViews.get(mod);',
+  '  if (view === void 0) __commonJsViews.set(mod, view = __defProp({}, "__esModule", { value: true }));',
+  '  return __copyProps(view, mod);',
+  '};',
+].join('\n');
+
+/**
+ * One CommonJS view per ES module, as Node's own `require` of an ES module gives, instead of one per importing file. A
+ * unit without `"type": "module"` compiles to CommonJS files, and hundreds of them require the same Core barrel of 784
+ * exports: Catalog alone defined 222,000 getters while loading, of which 2,200 differ. A view is completed at every
+ * require, so a file that meets a half-loaded module in an import cycle still sees the exports that module adds later.
+ * A bundle whose helper has another shape is refused (`undefined`): it would silently bring the copies back.
+ */
+export const sharedCommonJsViews = (source: string): string | undefined => {
+  if (!/^var __toCommonJS\b/mu.test(source) || source.includes(SHARED_VIEW)) {
+    return source;
+  }
+  return source.includes(COPIED_VIEW) ? source.replace(COPIED_VIEW, SHARED_VIEW) : undefined;
+};
+
 const TopologySchema = Schema.Struct({
   shell: Schema.Struct({ path: Schema.String }),
   verticals: Schema.Array(Schema.Struct({ id: Schema.String, path: Schema.String })),
@@ -171,10 +197,16 @@ const appIdOf = Effect.fn('OwnerEntry.appIdOf')(function* appIdOf(unit: string) 
     : yield* new OwnerEntryError({ reason: `${relative} is no topology unit` });
 });
 
-const writeAsciiBundle = Effect.fn('OwnerEntry.writeAsciiBundle')(function* writeAsciiBundle(unit: string) {
+const writeServedBundle = Effect.fn('OwnerEntry.writeServedBundle')(function* writeServedBundle(unit: string) {
   const fs = yield* FileSystem.FileSystem;
   const bundle = path.join(unit, API_BUNDLE);
-  const ascii = asciiSource(yield* fs.readFileString(bundle));
+  const shared = sharedCommonJsViews(yield* fs.readFileString(bundle));
+  if (shared === undefined) {
+    return yield* new OwnerEntryError({
+      reason: `${bundle} has an unexpected __toCommonJS helper; update sharedCommonJsViews to this esbuild`,
+    });
+  }
+  const ascii = asciiSource(shared);
   if (ascii === undefined) {
     return yield* new OwnerEntryError({ reason: `${bundle} has String.raw text beyond ASCII; write it as a string` });
   }
@@ -204,7 +236,7 @@ const writeOwnerEntry = Effect.fn('OwnerEntry.write')(function* writeOwnerEntry(
   }
   const entry = path.join(dist, 'zerops-entry.mjs');
   const carriesStore = (yield* exposeUnitClaims([unit])).includes(true);
-  yield* writeAsciiBundle(unit);
+  yield* writeServedBundle(unit);
   if (isCommonJsEntry(generated)) {
     yield* fs.writeFileString(
       path.join(dist, 'zerops-entry.cjs'),
