@@ -21,7 +21,7 @@ import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/module
 import { ActiveApplicationCompositionSource } from '@app/core-runtime/testing/application-composition-source';
 import { makeOwnerApplicationCompositionFixture } from '@app/core-runtime/testing/module-contract';
 import { HttpApi, HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
-import { Arbitrary, Clock, ConfigProvider, Context, Effect, Layer, Option, Schema } from 'effect';
+import { Arbitrary, Clock, ConfigProvider, Context, Effect, Layer, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { assert, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
@@ -154,6 +154,17 @@ it.effect('serves readiness without business dependencies', () =>
     expect(readiness.status).toBe('ready');
   }),
 );
+
+// A sampled value may encode to text its own schema refuses, such as a year of six digits; another seed is tried.
+const wirePayloadOf = (schema: Schema.Codec<unknown, unknown>, seed: number) =>
+  Effect.firstSuccessOf(
+    Array.from({ length: 20 }, (_, attempt) =>
+      Arbitrary.sampleEffect(Arbitrary.schema(schema), { count: 1, seed: seed + attempt * 1000 }).pipe(
+        Effect.flatMap(([sample]) => Schema.encodeEffect(schema)(sample)),
+        Effect.tap((value) => Schema.decodeUnknownEffect(schema)(value)),
+      ),
+    ),
+  );
 
 it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
   suite.effect(
@@ -694,23 +705,6 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
           },
           '/reads/party-source-effect-receipt': { operation: 'CREATE', payload: { candidate } },
         } as const;
-        // A sampled value may encode to text its own schema refuses, such as a year of six digits; the next one is taken.
-        const wirePayloadOf = Effect.fnUntraced(function* wirePayloadOf(
-          schema: Schema.Codec<unknown, unknown>,
-          seed: number,
-        ) {
-          const samples = yield* Arbitrary.sampleEffect(Arbitrary.schema(schema), { count: 50, seed });
-          const encoded = yield* Effect.forEach(
-            samples,
-            (sample) =>
-              Schema.encodeEffect(schema)(sample).pipe(
-                Effect.tap((value) => Schema.decodeUnknownEffect(schema)(value)),
-                Effect.option,
-              ),
-            { concurrency: 1 },
-          );
-          return Option.getOrThrow(Option.firstSomeOf(encoded));
-        });
         for (const [index, { endpoint, group }] of endpoints.entries()) {
           const callsBefore: number = actionCalls + actionExecutionCalls + readCalls;
           const redemptionsBefore = redemptionCalls;
