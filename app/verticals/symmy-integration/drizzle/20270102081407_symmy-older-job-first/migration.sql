@@ -186,8 +186,10 @@ GRANT EXECUTE ON FUNCTION symmy_integration.symmy_superseded_steps(uuid, uuid, u
 -- The due job that runs next before its time, and the due time that puts it in front of the Tenant's other due jobs.
 -- A job that a release interrupted comes first, whatever it imports: it is nearly finished, and the release gave it a new
 -- due time behind everything that waited. Then the longest due job of the class whose turn it is: bulk customer jobs
--- (p_customer_routes) or all others. No row means the order of due times already is the right one. Only a due job is
+-- (p_customer_routes) or all others. No row means that job already is the one Core takes next. Only a due job is
 -- named, so a back-off and a scheduled wake keep their time.
+-- Jobs matched together share one due time. Core then takes them by the sequence of their events and the delivery id,
+-- so the same order decides here which job is at the front.
 CREATE FUNCTION symmy_integration.symmy_next_job_in_turn(p_tenant uuid, p_customer_routes text[], p_customers boolean)
 RETURNS TABLE(job_id uuid, due_at timestamptz) LANGUAGE plpgsql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, symmy_integration, pg_temp SET row_security = on AS $$
@@ -197,14 +199,15 @@ BEGIN
   END IF;
   RETURN QUERY
   WITH due AS MATERIALIZED (
-    SELECT d.outbox_delivery_id, d.available_at, m.payload_json ->> 'jobId' AS job
+    SELECT d.outbox_delivery_id, d.available_at, admitted.tenant_sequence_no, m.payload_json ->> 'jobId' AS job
     FROM core.outbox_deliveries d
     JOIN core.outbox_messages m ON m.outbox_message_id = d.outbox_message_id
+    JOIN core.domain_events admitted ON admitted.domain_event_id = m.domain_event_id
     WHERE d.worker_key = 'integration.symmy.execute-symmy-job' AND d.status = 'pending'
       AND d.available_at <= clock_timestamp()
       AND m.tenant_id = p_tenant AND m.topic = 'integration.symmy.job-admitted.v1'
   ), candidates AS (
-    SELECT j.job_id, due.available_at, due.outbox_delivery_id,
+    SELECT j.job_id, due.available_at, due.tenant_sequence_no, due.outbox_delivery_id,
       (j.route_key = ANY(p_customer_routes)) = p_customers AS in_turn,
       -- What a release writes on the attempt it cut off (scripts/application-composition-authority-publication.mts).
       coalesce(last_attempt.error_message IN ('Symmy import interrupted by demo release; queued for successor',
@@ -216,12 +219,14 @@ BEGIN
       ORDER BY a.started_at DESC LIMIT 1
     ) last_attempt ON true
   ), chosen AS (
-    SELECT c.job_id, c.available_at FROM candidates c WHERE c.interrupted OR c.in_turn
-    ORDER BY c.interrupted DESC, c.available_at, c.outbox_delivery_id LIMIT 1
+    SELECT c.job_id, c.outbox_delivery_id FROM candidates c WHERE c.interrupted OR c.in_turn
+    ORDER BY c.interrupted DESC, c.available_at, c.tenant_sequence_no, c.outbox_delivery_id LIMIT 1
+  ), front AS (
+    SELECT due.outbox_delivery_id, due.available_at FROM due
+    ORDER BY due.available_at, due.tenant_sequence_no, due.outbox_delivery_id LIMIT 1
   )
-  SELECT c.job_id, front.due_at - interval '1 millisecond' FROM chosen c
-  CROSS JOIN (SELECT min(due.available_at) AS due_at FROM due) front
-  WHERE c.available_at > front.due_at;
+  SELECT c.job_id, front.available_at - interval '1 millisecond' FROM chosen c CROSS JOIN front
+  WHERE c.outbox_delivery_id <> front.outbox_delivery_id;
 END;
 $$;
 --> statement-breakpoint

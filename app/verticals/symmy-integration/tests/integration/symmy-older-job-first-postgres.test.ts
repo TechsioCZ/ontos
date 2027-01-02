@@ -294,19 +294,24 @@ const makeFixture = Effect.fn('OlderJobFirstFixture.make')(function* makeFixture
           }
         }),
       ),
-    /** The job Core hands out next: the earliest due one. */
+    /** The job Core hands out next: the earliest due one, and of several due at once the one admitted first. */
     nextJob: () =>
       admin
         .execute<{ readonly job: string }>(
           sql`select m.payload_json ->> 'jobId' as job from core.outbox_deliveries d
             join core.outbox_messages m on m.outbox_message_id = d.outbox_message_id
+            join core.domain_events e on e.domain_event_id = m.domain_event_id
             where m.tenant_id = ${tenantId}::uuid and d.status = 'pending' and d.available_at <= now()
-            order by d.available_at limit 1`,
+            order by d.available_at, e.tenant_sequence_no, d.outbox_delivery_id limit 1`,
           'objects',
         )
         .pipe(Effect.map(([row]) => Option.fromUndefinedOr(row?.job))),
     principalId,
     run,
+    /** Core matches up to 100 messages in one statement, which gives their deliveries one due time. */
+    matchedTogether: () =>
+      admin.execute(sql`update core.outbox_deliveries d set available_at = now() - interval '1 minute'
+        from core.outbox_messages m where m.outbox_message_id = d.outbox_message_id and m.tenant_id = ${tenantId}::uuid`),
     /** What Core does with a job that only waited: pending again, due in a minute. */
     rest: (jobId: string) =>
       admin.execute(sql`update core.outbox_deliveries d set status = 'pending', available_at = now() + interval '1 minute'
@@ -1088,6 +1093,50 @@ it.layer(NodeServices.layer)((suite) => {
       Effect.scoped,
     ),
   );
+
+  for (const { expected, last, title } of [
+    {
+      expected: [...['0', '1', '2', '3'].map((index) => `price-${index}`), 'customer', 'price-4'],
+      last: [],
+      title: 'gives a customer its turn after four prices that are due at the same instant',
+    },
+    {
+      expected: ['price-0', 'customer', 'price-1', 'price-2', 'price-3', 'price-4'],
+      last: [[1, interrupted]],
+      title: 'runs an interrupted job before the others that are due at the same instant',
+    },
+  ] as const) {
+    suite.effect(title, () =>
+      Effect.gen(function* tied() {
+        const fixture = yield* makeFixture();
+        const { admit, delivered, matchedTogether, nextJob, setDelivery } = fixture;
+        const worker = yield* makeDelivery(fixture);
+        const names = new Map<string, string>();
+        for (let index = 0; index < 10; index += 1) {
+          const jobId = yield* admit('priceListsBatchUpsert', `price-${index}`);
+          names.set(jobId, `price-${index}`);
+          yield* delivered(jobId, 'pending', []);
+        }
+        const customer = yield* admit('customersBatch', 'customer');
+        names.set(customer, 'customer');
+        yield* delivered(customer, 'pending', last);
+        yield* matchedTogether();
+        const ran: (string | undefined)[] = [];
+        for (const _ of expected) {
+          const jobId = yield* nextJob().pipe(Effect.flatMap(Effect.fromOption));
+          yield* setDelivery(jobId, 'processing');
+          yield* worker.deliver(jobId);
+          yield* setDelivery(jobId, 'done');
+          ran.push(names.get(jobId));
+        }
+        expect(ran).toEqual(expected);
+      }).pipe(
+        Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+        withStandInDatabaseClock,
+        Effect.scoped,
+      ),
+    );
+  }
 
   for (const { runs, waiting } of [
     { runs: 'customersBatch', waiting: 'priceListsBatchUpsert' },
