@@ -147,7 +147,9 @@ export const orderEmailEnabled = Effect.fn('EmailSources.orderEmailEnabled')(fun
     from demo_merchandise.orders o
     join demo_merchandise.catalog_heads h using (tenant_id, legal_entity_id)
     where o.tenant_id = ${scope.tenantId}::uuid and o.legal_entity_id = ${scope.legalEntityId}::uuid
-      and o.id = ${orderId} and o.channel = 'STOREFRONT'`;
+      and o.id = ${orderId} and o.channel = 'STOREFRONT'
+      -- Staff acting as the customer placed it as a test: the real customer never hears of it.
+      and (o.document->'placedByStaff'->>'testOrders') is distinct from 'true'`;
   if (
     row === undefined ||
     row.appId === null ||

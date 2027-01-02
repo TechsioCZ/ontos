@@ -64,7 +64,9 @@ import { customerChangeCommitRead } from './src/api/customer-change-commit.read.
 import { customerGroupDefinitionSourceRead } from './src/api/customer-group-definition-source.read.ts';
 import { customerGroupDetailRead } from './src/api/customer-group-detail.read.ts';
 import { customerGroupMembershipSourceReceiptRead } from './src/api/customer-group-membership-source-receipt.read.ts';
+import { customerImpersonationSessionsRead } from './src/api/customer-impersonation-sessions.read.ts';
 import { customerPaymentTermEntitlementReadRead } from './src/api/customer-payment-term-entitlement-read.read.ts';
+import { customerPortalAccountsRead } from './src/api/customer-portal-accounts.read.ts';
 import { customerPriceGroupAssignmentReadRead } from './src/api/customer-price-group-assignment-read.read.ts';
 import { customerPriceGroupAssignmentReceiptRead } from './src/api/customer-price-group-assignment-receipt.read.ts';
 import { customerPriceGroupResolutionRead } from './src/api/customer-price-group-resolution.read.ts';
@@ -98,8 +100,8 @@ import { guestStorefrontDiscoveryContextRead } from './src/api/guest-storefront-
 import { inventoryQualifiedContextRead } from './src/api/inventory-qualified-context.read.ts';
 import { invoiceRecipientResolutionRead } from './src/api/invoice-recipient-resolution.read.ts';
 import { issueGuestSessionAction } from './src/actions/issue-guest-session.action.ts';
-import { issueStorefrontDiscoveryProofRead } from './src/api/issue-storefront-discovery-proof.read.ts';
 import { issuePurchasePurposeContextRead } from './src/api/issue-purchase-purpose-context.read.ts';
+import { issueStorefrontDiscoveryProofRead } from './src/api/issue-storefront-discovery-proof.read.ts';
 import { marketAffectedUseAssessmentRead } from './src/api/market-affected-use-assessment.read.ts';
 import { marketBootstrapResolutionRead } from './src/api/market-bootstrap-resolution.read.ts';
 import { marketRetirementReservationRecoveryRead } from './src/api/market-retirement-reservation-recovery.read.ts';
@@ -178,6 +180,7 @@ import { setDefaultBillingAddressAction } from './src/actions/set-default-billin
 import { setDefaultDeliveryDestinationAction } from './src/actions/set-default-delivery-destination.action.ts';
 import { signedInStorefrontDiscoveryContextRead } from './src/api/signed-in-storefront-discovery-context.read.ts';
 import { sourceProfileSubjectRead } from './src/api/source-profile-subject.read.ts';
+import { startCustomerImpersonationAction } from './src/actions/start-customer-impersonation.action.ts';
 import { startPortalEnrollmentAction } from './src/actions/start-portal-enrollment.action.ts';
 import { storefrontPurchasingContextRead } from './src/api/storefront-purchasing-context.read.ts';
 import { submitCounterpartyInvitationCommunicationRequestWorker } from './src/workers/submit-counterparty-invitation-communication-request.worker.ts';
@@ -291,6 +294,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     setCustomerProfileNoteAction,
     setDefaultBillingAddressAction,
     setDefaultDeliveryDestinationAction,
+    startCustomerImpersonationAction,
     startPortalEnrollmentAction,
     submitPurchaseApprovalRequestAction,
     suspendCustomerProfileAction,
@@ -340,8 +344,10 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
       'customer-group-members': () => import('./src/api/customer-group-members-client.ts'),
       'customer-group-membership-source-receipt': () =>
         import('./src/api/customer-group-membership-source-receipt-client.ts'),
+      'customer-impersonation-sessions': () => import('./src/api/customer-impersonation-sessions-client.ts'),
       'customer-payment-term-entitlement-read': () =>
         import('./src/api/customer-payment-term-entitlement-read-client.ts'),
+      'customer-portal-accounts': () => import('./src/api/customer-portal-accounts-client.ts'),
       'customer-price-group-assignment-read': () => import('./src/api/customer-price-group-assignment-read-client.ts'),
       'customer-price-group-assignment-receipt': () =>
         import('./src/api/customer-price-group-assignment-receipt-client.ts'),
@@ -525,6 +531,8 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     customerGroupDefinitionSourceRead,
     customerGroupDetailRead,
     customerGroupMembershipSourceReceiptRead,
+    customerImpersonationSessionsRead,
+    customerPortalAccountsRead,
     customerPriceGroupAssignmentReceiptRead,
     customerPriceGroupResolutionRead,
     customerProfileExportPageRead,
@@ -544,8 +552,8 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     guestStorefrontDiscoveryContextRead,
     inventoryQualifiedContextRead,
     invoiceRecipientResolutionRead,
-    issueStorefrontDiscoveryProofRead,
     issuePurchasePurposeContextRead,
+    issueStorefrontDiscoveryProofRead,
     marketAffectedUseAssessmentRead,
     marketBootstrapResolutionRead,
     marketRetirementReservationRecoveryRead,

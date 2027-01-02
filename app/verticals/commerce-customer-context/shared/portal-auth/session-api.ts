@@ -10,6 +10,7 @@ import {
   CommercePortalAuthSessionMfaMethodSchema,
   CommercePortalAuthSignInInputSchema,
 } from '../../api/portal-auth/session/contracts.ts';
+import { StaffImpersonationViewSchema } from '../domain/customer-impersonation.ts';
 import { EnrollmentPartyResourceIdSchema, EnrollmentTenantIdSchema } from '../enrollment-contracts.ts';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID, CommerceSessionReferenceSchema } from '../portal-auth-contracts.ts';
 import {
@@ -145,6 +146,14 @@ const commercePortalAuthSessionGroupDefinition = HttpApiGroup.make('portalAuthSe
       ]),
     }),
   )
+  /** A staff member's one-time code, once: it opens the staff session acting as the customer it was started for. */
+  .add(
+    HttpApiEndpoint.post('openStaffImpersonation', '/api/portal-auth/sign-in/staff-impersonation', {
+      error: signInErrors,
+      payload: Schema.Struct({ code: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{43}$/u)) }),
+      success: Schema.Struct({ outcome: Schema.Literal('SESSION_CREATED') }),
+    }),
+  )
   .add(
     HttpApiEndpoint.post('signOut', '/api/portal-auth/sign-out', {
       error: signOutErrors,
@@ -192,6 +201,8 @@ const commercePortalAuthSessionGroupDefinition = HttpApiGroup.make('portalAuthSe
             partyId: EnrollmentPartyResourceIdSchema,
             tenantId: EnrollmentTenantIdSchema,
           }),
+          /** Present exactly while a staff member acts as this customer. */
+          impersonation: Schema.optionalKey(StaffImpersonationViewSchema),
           state: Schema.Literal('authenticated'),
         }),
       ]),

@@ -79,6 +79,52 @@ describe('Storefront orders (demo)', () => {
     }),
   );
 
+  it.live('marks an order of a staff member acting as the customer, whatever the storefront states about it', () =>
+    Effect.gen(function* staffOrder() {
+      const impersonation = {
+        expiresAt: '2027-01-02T10:30:00.000Z',
+        impersonationId: '11111111-1111-4111-8111-111111111111',
+        staffName: 'Eva Obsluha',
+        staffPrincipalId: '22222222-2222-4222-8222-222222222222',
+        testOrders: true,
+      };
+      const named = place(
+        { customerAccountId: account.id, partyId: account.partyId },
+        { 'ontos-customer-session': SESSION },
+      );
+      const acted = yield* makeWire(makeCommerceStorefrontApiApiRuntime, (call) =>
+        call.pathname === ACCOUNT_PATH ? json(200, { account, impersonation, state: 'authenticated' }) : owners(call),
+      );
+      expect((yield* acted.send({ ...named, path: '/currency-aware/orders' })).status).toBe(200);
+      const [proof, order] = acted.calls;
+      // The realm records the order under both people before Merchandise is asked to place it.
+      expect(proof?.headers?.['x-ontos-customer-write']).toBe('order.place');
+      expect(order?.body).toMatchObject({
+        placedByStaff: {
+          staffName: 'Eva Obsluha',
+          staffPrincipalId: '22222222-2222-4222-8222-222222222222',
+          testOrders: true,
+        },
+      });
+
+      const own = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+      const claimed = {
+        ...named,
+        body: {
+          command: { ...command, customerAccountId: account.id },
+          expectedRevision: 3,
+          placedByStaff: impersonation,
+        },
+      };
+      yield* own.send({ ...claimed, path: '/currency-aware/orders' });
+      expect(
+        own.calls
+          .filter(({ pathname }) => pathname === ACTION_PATH)
+          .every(({ body }) => !JSON.stringify(body).includes('placedByStaff')),
+      ).toBe(true);
+    }),
+  );
+
   it.live('states no delay of the Merchandise credential when the account proof ends the order first', () =>
     Effect.gen(function* untakenThrottle() {
       const wire = yield* makeWire(

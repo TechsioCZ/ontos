@@ -17,6 +17,7 @@ import { readCustomerOwnCatalogPagePrices } from './customer-catalog-page-prices
 import { logCustomerAddressBookBoundaryFailure } from './customer-address-book-diagnostics.ts';
 import { EnrollmentTenantIdSchema } from '../../../shared/enrollment-contracts.ts';
 import { commerceCustomerContextApi } from '../../../shared/api.ts';
+import { staffImpersonationSessionIdOf } from '../../../shared/domain/customer-impersonation.ts';
 import { CommerceSessionReferenceSchema } from '../../../shared/portal-auth-contracts.ts';
 import {
   CommercePortalAuthSessionApi,
@@ -67,6 +68,12 @@ import type {
 } from './contracts.ts';
 import { CommercePortalAuthSessionEvidenceRejected, CommercePortalAuthSessionInvalidRequest } from './errors.ts';
 import { CommercePortalAuthSessionLifecycle } from './lifecycle.ts';
+import {
+  endStaffImpersonation,
+  openStaffImpersonationSession,
+  readLiveStaffImpersonation,
+  recordStaffImpersonationWrite,
+} from './staff-impersonation.ts';
 import { CommerceCustomerAuthority, CustomerAuthorityRejected } from './customer-authority.ts';
 import type { RetailPortalPermissionCode } from '../../../shared/domain/profile-contracts.ts';
 import type { CommercePortalAuthSessionEvidenceFailure, CommercePortalAuthSessionFailure } from './lifecycle.ts';
@@ -563,6 +570,21 @@ const signIn = Effect.fn('CommercePortalAuthSessionHttp.signIn')(function* signI
   return response;
 });
 
+/** Opens the staff session a one-time code stands for, and hands its cookie to the shop the staff member is on. */
+const openStaffImpersonation = Effect.fn('CommercePortalAuthSessionHttp.openStaffImpersonation')(
+  function* openStaffImpersonationEffect(code: string, request: HttpServerRequest.HttpServerRequest) {
+    yield* noStoreHeaders;
+    yield* requireTrustedOrigin(request.headers, untrustedOriginProblem);
+    const configuration = yield* CommercePortalAuthConfig;
+    const cookies = yield* openStaffImpersonationSession(code, configuration).pipe(Effect.catch(answerUnavailable()));
+    if (Option.isNone(cookies)) {
+      return yield* Effect.fail(authenticationProblem('authentication_failed'));
+    }
+    yield* forwardSetCookieHeaders(cookies.value);
+    return { outcome: 'SESSION_CREATED' } as const;
+  },
+);
+
 const signOut = Effect.fn('CommercePortalAuthSessionHttp.signOut')(function* signOutEffect(
   request: HttpServerRequest.HttpServerRequest,
 ) {
@@ -571,11 +593,17 @@ const signOut = Effect.fn('CommercePortalAuthSessionHttp.signOut')(function* sig
   const headers = requestHeaders(request.headers);
   const providerSession = yield* readProviderSession(headers, false);
   if (Option.isSome(providerSession)) {
-    const lifecycle = yield* CommercePortalAuthSessionLifecycle;
-    const sessionRef = yield* encodeSessionReference(providerSession.value.session.sessionId);
-    yield* lifecycle
-      .signOut(referenceInput(providerSession.value.session, sessionRef))
-      .pipe(Effect.matchEffect({ onFailure: answerUnavailable(), onSuccess: Effect.succeed }));
+    const { session } = providerSession.value;
+    const impersonated = staffImpersonationSessionIdOf(session.sessionId);
+    if (impersonated === undefined) {
+      const lifecycle = yield* CommercePortalAuthSessionLifecycle;
+      const sessionRef = yield* encodeSessionReference(session.sessionId);
+      yield* lifecycle
+        .signOut(referenceInput(session, sessionRef))
+        .pipe(Effect.matchEffect({ onFailure: answerUnavailable(), onSuccess: Effect.succeed }));
+    } else {
+      yield* endStaffImpersonation(impersonated).pipe(Effect.catch(answerUnavailable()));
+    }
   }
   yield* forwardSetCookieHeaders(yield* providerSignOutCookies(headers));
   return { outcome: 'SESSION_REVOKED' } as const;
@@ -631,6 +659,17 @@ const getSession = Effect.fn('CommercePortalAuthSessionHttp.getSession')(functio
     .pipe(Effect.result);
   if (Result.isFailure(evidence)) {
     return yield* answerEvidenceFailure(evidence.failure);
+  }
+  const impersonated = staffImpersonationSessionIdOf(sessionRef);
+  if (impersonated !== undefined) {
+    if (Option.isNone(yield* readLiveStaffImpersonation(impersonated).pipe(Effect.catch(answerUnavailable())))) {
+      return yield* Effect.fail(authenticationProblem('session_expired'));
+    }
+    // A change the shop is about to make is on record under both people before it is made, or it is not made.
+    yield* recordStaffImpersonationWrite(request.headers, {
+      providerSubjectId: evidence.success.providerSubjectId,
+      sessionRef,
+    }).pipe(Effect.catch(answerUnavailable()));
   }
   return {
     account: providerSession.value.session.account,
@@ -739,7 +778,18 @@ export const admitCustomerAccount = Effect.fn('CommercePortalAuthSessionHttp.adm
 const getCustomerAccount = Effect.fn('CommercePortalAuthSessionHttp.getCustomerAccount')(
   function* getCustomerAccountEffect(request: HttpServerRequest.HttpServerRequest) {
     const current = yield* admitCustomerAccount(request);
-    return current.state === 'anonymous' ? current : ({ account: current.account, state: 'authenticated' } as const);
+    if (current.state === 'anonymous') {
+      return current;
+    }
+    const answer = { account: current.account, state: 'authenticated' } as const;
+    const impersonated = staffImpersonationSessionIdOf(current.session.sessionRef);
+    if (impersonated === undefined) {
+      return answer;
+    }
+    const impersonation = yield* readLiveStaffImpersonation(impersonated).pipe(Effect.catch(answerUnavailable()));
+    return Option.isNone(impersonation)
+      ? yield* Effect.fail(authenticationProblem('session_expired'))
+      : { ...answer, impersonation: impersonation.value };
   },
 );
 
@@ -874,6 +924,7 @@ export const portalAuthSessionApiLive = HttpApiBuilder.group(
   (handlers) =>
     handlers
       .handle('signIn', ({ payload, request }) => signIn(payload, request))
+      .handle('openStaffImpersonation', ({ payload, request }) => openStaffImpersonation(payload.code, request))
       .handle('signOut', ({ request }) => signOut(request))
       .handle('refresh', ({ request }) => refresh(request))
       .handle('getSession', ({ request }) => getSession(request))
@@ -901,6 +952,7 @@ export const portalAuthSessionStandaloneApiLive = HttpApiBuilder.group(
   (handlers) =>
     handlers
       .handle('signIn', ({ payload, request }) => signIn(payload, request))
+      .handle('openStaffImpersonation', ({ payload, request }) => openStaffImpersonation(payload.code, request))
       .handle('signOut', ({ request }) => signOut(request))
       .handle('refresh', ({ request }) => refresh(request))
       .handle('getSession', ({ request }) => getSession(request))

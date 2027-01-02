@@ -51,6 +51,7 @@ import { CustomerBulkEditDialog } from './customer-bulk-edit-dialog.tsx';
 import { CustomerCreateDialog } from './customer-create-dialog.tsx';
 import { CustomerDetailDialog } from './customer-detail-dialog.tsx';
 import { CustomerIdentityReviewPanel } from './customer-identity-review-panel.tsx';
+import { CustomerImpersonationHistory } from './customer-impersonation-history.tsx';
 import {
   customersQuery,
   customerWritesRefused,
@@ -429,6 +430,7 @@ const CustomersHeaderActions = ({
       <Button appearance="outline" onClick={onOpenReview} severity="secondary" size="sm">
         {t(`${key}.identityReview.open`)}
       </Button>
+      <CustomerImpersonationHistory />
       {!writesRefused && (
         <Button icon="icon-[mdi--plus]" onClick={onCreate} severity="primary" size="sm">
           {t(`${key}.newCustomer`)}

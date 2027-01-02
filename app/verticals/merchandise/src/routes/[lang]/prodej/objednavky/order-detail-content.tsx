@@ -677,6 +677,17 @@ const renderOrderFields = ({
             },
           ]),
       ...(storefront ? [{ label: t('merchandise.pages.orders.detail.payment'), value: paymentValue(order, t) }] : []),
+      ...(order.placedByStaff === undefined
+        ? []
+        : [
+            {
+              label: t('merchandise.pages.orders.detail.placedByStaff'),
+              value: t(
+                `merchandise.pages.orders.detail.${order.placedByStaff.testOrders ? 'placedByStaffTest' : 'placedByStaffValue'}`,
+                { name: order.placedByStaff.staffName },
+              ),
+            },
+          ]),
       ...(order.note === undefined || order.note === ''
         ? []
         : [{ label: t('merchandise.pages.orders.detail.note'), value: order.note }]),

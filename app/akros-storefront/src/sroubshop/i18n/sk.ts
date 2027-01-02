@@ -1528,6 +1528,16 @@ export const sk: Dictionary = {
     unavailable: "Vyhľadávanie v OntOS je teraz nedostupné.",
     variantMatch: (label: string, sku: string) => `Variant: ${label} · SKU ${sku}`,
   },
+  staffSession: {
+    actingAs: (customer: string, staff: string) =>
+      `Ste prihlásený ako zákazník ${customer} (zástup obsluhy ${staff})`,
+    actingUnknown: "Ste prihlásený ako zákazník (zástup obsluhy)",
+    end: "Ukončiť",
+    endFailed: "Ukončenie sa nepodarilo. Skúste to znova.",
+    ending: "Ukončujem…",
+    label: "Zástup obsluhy",
+    testOrders: "Objednávky sa označia ako TESTOVACIA OBJEDNÁVKA.",
+  },
   /** Messages the storefront server (route handlers, cart quote) sends to the browser. */
   server: {
     account: {
@@ -1545,6 +1555,8 @@ export const sk: Dictionary = {
         "Odkaz na nastavenie hesla vypršal alebo už bol použitý. Požiadajte prosím o nový.",
       sessionLimit:
         "Tento účet je prihlásený na príliš veľkom počte zariadení. Odhláste sa prosím na inom zariadení a skúste to znova.",
+      staffCodeInvalid:
+        "Odkaz na prihlásenie za zákazníka už neplatí. Otvorte ho znova z administrácie.",
       tooManyAttempts: "Príliš veľa pokusov. Skúste to prosím neskôr.",
       twoFactorRequired: "Účet vyžaduje dvojfaktorové overenie v zákazníckom portáli.",
       unavailable: "Spojenie s účtom je dočasne nedostupné. Skúste to prosím znova.",

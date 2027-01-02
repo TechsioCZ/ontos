@@ -2,6 +2,8 @@ import { defineOntosMcpContribution, OntosMcpHidden } from '@app/core-runtime/mo
 
 export const commerceCustomerContextMcpContribution = defineOntosMcpContribution({
   actions: {
+    // Only a person signed in to the administration acts as a customer; never an agent.
+    'start-customer-impersonation': OntosMcpHidden,
     // Introduced by main #2289; hidden until its agent tool text is designed.
     'set-customer-profile-note': OntosMcpHidden,
     // Introduced by main; an owner-to-owner or workload Action, never a general agent tool.
@@ -614,6 +616,9 @@ export const commerceCustomerContextMcpContribution = defineOntosMcpContribution
     // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.
     'customer-price-group-assignment-receipt': OntosMcpHidden,
     'customer-price-group-resolution': 'hidden',
+    // Staff acting as a customer is for signed-in people alone; no agent reads the accounts or the audit of it.
+    'customer-impersonation-sessions': OntosMcpHidden,
+    'customer-portal-accounts': OntosMcpHidden,
     // Only the sealed customer-export workload may retrieve this finite projection.
     'customer-profile-export-page': OntosMcpHidden,
     // Owner-to-owner or enrolled source-workload integration read; never a general agent tool.

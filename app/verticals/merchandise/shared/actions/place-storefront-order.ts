@@ -2,7 +2,10 @@
 // @ontos-action-http-owner demo.merchandise
 // @ontos-action-http-slug place-storefront-order
 import { RecordFeedRunCommandSchema } from '@app/merchandise-storefront-contracts/feed-settings';
-import { StorefrontAppIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import {
+  OrderPlacedByStaffSchema,
+  StorefrontAppIdSchema,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import { Schema } from 'effect';
 import {
   PlaceStorefrontOrderPayloadSchema as OrderPayload,
@@ -18,6 +21,8 @@ export const PlaceStorefrontOrderPayloadSchema = Schema.Struct({
     RecordFeedRunCommandSchema,
   ]),
   expectedRevision: OrderPayload.fields.expectedRevision,
+  /** Stated by the Storefront API edge alone, from the portal realm's session: a staff member acts as the customer. */
+  placedByStaff: Schema.optionalKey(OrderPlacedByStaffSchema),
   storefrontAppId: Schema.optionalKey(StorefrontAppIdSchema),
 });
 export { ApplyCommandResultSchema as PlaceStorefrontOrderResultSchema } from '../actions/apply-command.ts';

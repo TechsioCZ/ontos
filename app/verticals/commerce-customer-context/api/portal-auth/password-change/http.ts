@@ -4,6 +4,7 @@ import { Effect, Redacted, Schema } from 'effect';
 import type { HttpServerRequest } from 'effect/http';
 
 import { commerceCustomerContextApi } from '../../../shared/api.ts';
+import { staffImpersonationSessionIdOf } from '../../../shared/domain/customer-impersonation.ts';
 import { ChangeOwnCustomerPasswordPayloadSchema } from '../../../shared/portal-auth/own-session.ts';
 import {
   CustomerOwnPasswordChangeSchemaError,
@@ -76,6 +77,10 @@ const changePassword = Effect.fn('CustomerPasswordChange.route')(function* chang
   const current = yield* admitCustomerAccount(request).pipe(Effect.mapError(admissionProblem));
   if (current.state !== 'authenticated') {
     return yield* Effect.fail(passwordChangeAuthentication());
+  }
+  // The customer's password is the customer's alone: a staff member acting as the customer never changes it.
+  if (staffImpersonationSessionIdOf(current.session.sessionRef) !== undefined) {
+    return yield* Effect.fail(passwordChangeForbidden());
   }
   const payload = yield* Schema.encodeEffect(ChangeOwnCustomerPasswordPayloadSchema)({
     session: yield* ownSessionOf(current, passwordChangeUnavailable),

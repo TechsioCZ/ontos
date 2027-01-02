@@ -99,6 +99,30 @@ body {
   box-shadow: var(--shadow-md);
 }
 
+/* A staff member acting as the customer: in sight on every page, above every layer of the shop. */
+.sf-staff-session {
+  position: fixed;
+  z-index: 2147483647;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  border-top: 4px solid #14273e;
+  background: #ffd400;
+  color: #14273e;
+  font-size: 1rem;
+  text-align: center;
+}
+
+body:has(> .sf-staff-session) {
+  padding-bottom: 6rem;
+}
+
 .sf-header {
   position: sticky;
   z-index: 20;

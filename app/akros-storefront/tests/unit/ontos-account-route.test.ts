@@ -687,6 +687,46 @@ describe("owner-backed customer account transport", () => {
       "commerce-portal.session_token=real; HttpOnly; SameSite=Lax",
     ]);
   });
+  it("opens a staff session with a one-time code alone and marks the browser for its banner", async () => {
+    const code = "c".repeat(43);
+    ownerAnswer = () =>
+      Response.json(
+        { outcome: "SESSION_CREATED" },
+        { headers: { "set-cookie": "commerce-portal.session_token=staff; HttpOnly" } },
+      );
+    const response = await submit({ code, operation: "staff-login" });
+    expect(await response.json()).toEqual({ outcome: "SESSION_CREATED" });
+    const sent = requestAt(ownerRequests, 0);
+    expect(new URL(sent.url).pathname).toBe(`${ownerBase}/portal-sessions`);
+    expect(await sent.json()).toEqual({ staffCode: code });
+    expect(response.headers.getSetCookie()).toEqual([
+      "commerce-portal.session_token=staff; HttpOnly",
+      "akros-staff-session=1; Max-Age=1800; Path=/; HttpOnly; SameSite=Lax",
+    ]);
+    // A used or late code is said as such, never as a wrong password, and opens nothing.
+    ownerAnswer = () => Response.json({ code: "PORTAL_CREDENTIALS_INVALID" }, { status: 401 });
+    const late = await submit({ code, operation: "staff-login" });
+    expect(late.status).toBe(401);
+    expect(late.headers.getSetCookie()).toEqual([]);
+    expect(await late.json()).toMatchObject({
+      message: expect.stringContaining("už neplatí"),
+    });
+  });
+  it("tells the browser who acts as the customer, by name only", async () => {
+    const impersonation = {
+      expiresAt: "2027-01-02T10:30:00.000Z",
+      staffName: "Eva Obsluha",
+      testOrders: true,
+    };
+    ownerAnswer = () =>
+      Response.json({
+        account,
+        impersonation: { ...impersonation, staffPrincipalId: "private" },
+        state: "authenticated",
+      });
+    const response = await readAccount();
+    expect(await response.json()).toEqual({ account, impersonation, state: "authenticated" });
+  });
   it("does not forward pending MFA cookies as a completed login", async () => {
     ownerAnswer = () =>
       Response.json(

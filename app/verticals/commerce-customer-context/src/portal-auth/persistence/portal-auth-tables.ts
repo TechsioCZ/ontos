@@ -13,6 +13,7 @@ import {
 } from 'drizzle-orm/pg-core';
 
 import { portalAuthAuditEvent } from '../audit/audit-tables.ts';
+import { staffImpersonation } from '../impersonation/staff-impersonation-tables.ts';
 
 /** The Commerce portal owns this schema and migration history independently of Core and Staff. */
 export const COMMERCE_PORTAL_AUTH_SCHEMA_NAME = 'commerce_auth';
@@ -405,4 +406,5 @@ export const COMMERCE_PORTAL_AUTH_TABLES = [
   portalAuthAuditEvent,
   communicationIssuance,
   communicationRequestOutbox,
+  staffImpersonation,
 ] as const;

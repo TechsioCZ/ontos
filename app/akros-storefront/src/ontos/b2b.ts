@@ -93,7 +93,8 @@ const admission = async (request: NextRequest) => {
 };
 
 const publicAccountRequest = (method: string, path: string) =>
-  (method === "GET" && path.startsWith("/_next/static/")) ||
+  (method === "GET" &&
+    (path.startsWith("/_next/static/") || path === "/api/ontos/staff-session")) ||
   (method === "POST" &&
     [companyPath, "/api/ontos/account/invitation", "/api/ontos/account"].includes(path));
 

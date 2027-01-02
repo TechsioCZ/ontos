@@ -126,8 +126,12 @@ import { customerGroupMembershipResourceDescriptor } from './shared/resources/cu
 import { CustomerGroupMembershipSourceReceiptApi } from './shared/apis/customer-group-membership-source-receipt.ts';
 import { customerGroupMembershipSourceReceiptRead } from './src/api/customer-group-membership-source-receipt.read.ts';
 import { customerGroupResourceDescriptor } from './shared/resources/customer-group.ts';
+import { CustomerImpersonationSessionsApi } from './shared/apis/customer-impersonation-sessions.ts';
+import { customerImpersonationSessionsRead } from './src/api/customer-impersonation-sessions.read.ts';
 import { CustomerPaymentTermEntitlementReadApi } from './shared/apis/customer-payment-term-entitlement-read.ts';
 import { customerPaymentTermEntitlementResourceDescriptor } from './shared/resources/customer-payment-term-entitlement.ts';
+import { CustomerPortalAccountsApi } from './shared/apis/customer-portal-accounts.ts';
+import { customerPortalAccountsRead } from './src/api/customer-portal-accounts.read.ts';
 import { CustomerPriceGroupAssignmentReadApi } from './shared/apis/customer-price-group-assignment-read.ts';
 import { CustomerPriceGroupAssignmentReceiptApi } from './shared/apis/customer-price-group-assignment-receipt.ts';
 import { customerPriceGroupAssignmentReceiptRead } from './src/api/customer-price-group-assignment-receipt.read.ts';
@@ -183,10 +187,10 @@ import { inventoryQualifiedContextRead } from './src/api/inventory-qualified-con
 import { InvoiceRecipientResolutionApi } from './shared/apis/invoice-recipient-resolution.ts';
 import { invoiceRecipientResolutionRead } from './src/api/invoice-recipient-resolution.read.ts';
 import { issueGuestSessionAction } from './src/actions/issue-guest-session.action.ts';
-import { IssueStorefrontDiscoveryProofApi } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
-import { issueStorefrontDiscoveryProofRead } from './src/api/issue-storefront-discovery-proof.read.ts';
 import { IssuePurchasePurposeContextApi } from '@app/commerce-customer-context-contracts/issue-purchase-purpose-context';
 import { issuePurchasePurposeContextRead } from './src/api/issue-purchase-purpose-context.read.ts';
+import { IssueStorefrontDiscoveryProofApi } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
+import { issueStorefrontDiscoveryProofRead } from './src/api/issue-storefront-discovery-proof.read.ts';
 import { MarketAffectedUseAssessmentApi } from '@app/customer-market-retirement-contracts/market-affected-use-assessment';
 import { marketAffectedUseAssessmentRead } from './src/api/market-affected-use-assessment.read.ts';
 import { MarketBootstrapPolicyCurrentApi } from './shared/apis/market-bootstrap-policy-current.ts';
@@ -309,6 +313,7 @@ import { SignedInStorefrontDiscoveryContextApi } from '@app/commerce-customer-co
 import { signedInStorefrontDiscoveryContextRead } from './src/api/signed-in-storefront-discovery-context.read.ts';
 import { SourceProfileSubjectApi } from './shared/apis/source-profile-subject.ts';
 import { sourceProfileSubjectRead } from './src/api/source-profile-subject.read.ts';
+import { startCustomerImpersonationAction } from './src/actions/start-customer-impersonation.action.ts';
 import { startPortalEnrollmentAction } from './src/actions/start-portal-enrollment.action.ts';
 import { StorefrontPurchasingContextApi } from './shared/apis/storefront-purchasing-context.ts';
 import { storefrontPurchasingContextRead } from './src/api/storefront-purchasing-context.read.ts';
@@ -553,6 +558,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       setCustomerProfileNoteAction,
       setDefaultBillingAddressAction,
       setDefaultDeliveryDestinationAction,
+      startCustomerImpersonationAction,
       startPortalEnrollmentAction,
       submitPurchaseApprovalRequestAction,
       suspendCustomerProfileAction,
@@ -603,7 +609,9 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       'customer-group-history': CustomerGroupHistoryApi,
       'customer-group-members': CustomerGroupMembersApi,
       'customer-group-membership-source-receipt': CustomerGroupMembershipSourceReceiptApi,
+      'customer-impersonation-sessions': CustomerImpersonationSessionsApi,
       'customer-payment-term-entitlement-read': CustomerPaymentTermEntitlementReadApi,
+      'customer-portal-accounts': CustomerPortalAccountsApi,
       'customer-price-group-assignment-read': CustomerPriceGroupAssignmentReadApi,
       'customer-price-group-assignment-receipt': CustomerPriceGroupAssignmentReceiptApi,
       'customer-price-group-resolution': CustomerPriceGroupResolutionApi,
@@ -708,6 +716,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         realmPrefix: COMMERCE_PORTAL_AUTH_POLICY.cookie.namePrefix,
         routes: [
           { method: 'POST', path: '/api/portal-auth/sign-in/email' },
+          { method: 'POST', path: '/api/portal-auth/sign-in/staff-impersonation' },
           { method: 'GET', path: '/api/portal-auth/get-session' },
           { method: 'GET', path: '/api/portal-auth/enrollment/current' },
           { method: 'POST', path: '/api/portal-auth/enrollment/current/resume' },
@@ -836,6 +845,16 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         registration: customerGroupMembershipSourceReceiptRead,
       },
       {
+        apiKey: 'customer-impersonation-sessions',
+        operationKey: 'customerImpersonationSessions.execute',
+        registration: customerImpersonationSessionsRead,
+      },
+      {
+        apiKey: 'customer-portal-accounts',
+        operationKey: 'customerPortalAccounts.execute',
+        registration: customerPortalAccountsRead,
+      },
+      {
         apiKey: 'customer-price-group-assignment-receipt',
         operationKey: 'customerPriceGroupAssignmentReceipt.execute',
         registration: customerPriceGroupAssignmentReceiptRead,
@@ -931,11 +950,6 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         registration: guestStorefrontDiscoveryContextRead,
       },
       {
-        apiKey: 'issue-storefront-discovery-proof',
-        operationKey: 'issueStorefrontDiscoveryProof.execute',
-        registration: issueStorefrontDiscoveryProofRead,
-      },
-      {
         apiKey: 'inventory-qualified-context',
         operationKey: 'inventoryQualifiedContext.execute',
         registration: inventoryQualifiedContextRead,
@@ -944,6 +958,11 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         apiKey: 'issue-purchase-purpose-context',
         operationKey: 'issuePurchasePurposeContext.execute',
         registration: issuePurchasePurposeContextRead,
+      },
+      {
+        apiKey: 'issue-storefront-discovery-proof',
+        operationKey: 'issueStorefrontDiscoveryProof.execute',
+        registration: issueStorefrontDiscoveryProofRead,
       },
       {
         apiKey: 'market-affected-use-assessment',
@@ -1081,14 +1100,14 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
         registration: savedAddressSourceReceiptRead,
       },
       {
-        apiKey: 'signed-in-storefront-discovery-context',
-        operationKey: 'signedInStorefrontDiscoveryContext.execute',
-        registration: signedInStorefrontDiscoveryContextRead,
-      },
-      {
         apiKey: 'set-customer-profile-note-action',
         operationKey: 'setCustomerProfileNoteAction.execute',
         registration: setCustomerProfileNoteAction,
+      },
+      {
+        apiKey: 'signed-in-storefront-discovery-context',
+        operationKey: 'signedInStorefrontDiscoveryContext.execute',
+        registration: signedInStorefrontDiscoveryContextRead,
       },
       {
         apiKey: 'source-profile-subject',

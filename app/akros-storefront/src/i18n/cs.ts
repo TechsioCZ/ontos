@@ -1527,6 +1527,16 @@ export const cs = {
     unavailable: "Vyhledávání v OntOS je teď nedostupné.",
     variantMatch: (label: string, sku: string) => `Varianta: ${label} · SKU ${sku}`,
   },
+  staffSession: {
+    actingAs: (customer: string, staff: string) =>
+      `Jste přihlášen jako zákazník ${customer} (zástup obsluhy ${staff})`,
+    actingUnknown: "Jste přihlášen jako zákazník (zástup obsluhy)",
+    end: "Ukončit",
+    endFailed: "Ukončení se nepodařilo. Zkuste to znovu.",
+    ending: "Ukončuji…",
+    label: "Zástup obsluhy",
+    testOrders: "Objednávky se označí jako TESTOVACÍ OBJEDNÁVKA.",
+  },
   /** Messages the storefront server (route handlers, cart quote) sends to the browser. */
   server: {
     account: {
@@ -1544,6 +1554,8 @@ export const cs = {
         "Odkaz pro nastavení hesla vypršel nebo už byl použit. Požádejte prosím o nový.",
       sessionLimit:
         "Tento účet je přihlášený na příliš mnoha zařízeních. Odhlaste se prosím na jiném zařízení a zkuste to znovu.",
+      staffCodeInvalid:
+        "Odkaz pro přihlášení za zákazníka už neplatí. Otevřete ho znovu z administrace.",
       tooManyAttempts: "Příliš mnoho pokusů. Zkuste to prosím později.",
       twoFactorRequired: "Účet vyžaduje dvoufázové ověření v zákaznickém portálu.",
       unavailable: "Spojení s účtem je dočasně nedostupné. Zkuste to prosím znovu.",

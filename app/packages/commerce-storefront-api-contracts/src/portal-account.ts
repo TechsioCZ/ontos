@@ -82,6 +82,17 @@ export const StorefrontPortalAccountSchema = Schema.Union([
       partyId,
       tenantId,
     }),
+    /**
+     * Present exactly while a staff member acts as this customer: the storefront says so on every page. The session ends
+     * at `expiresAt` and is never renewed.
+     */
+    impersonation: Schema.optionalKey(
+      Schema.Struct({
+        expiresAt: Schema.toEncoded(Schema.DateTimeUtcFromString),
+        staffName: text(300),
+        testOrders: Schema.Boolean,
+      }),
+    ),
     state: Schema.Literal('authenticated'),
   }),
 ]);

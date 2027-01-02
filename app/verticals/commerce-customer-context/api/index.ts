@@ -140,6 +140,7 @@ import {
   optionalCommercePortalAuthConfig,
   portalAuthRealmConfigured,
 } from './portal-auth/provider/config.ts';
+import { StaffImpersonationsLive } from '../src/portal-auth/impersonation/staff-impersonation-store.ts';
 import { commercePortalAuthRealmUnavailableLive } from './portal-auth/realm-unavailable.ts';
 import type { CommercePortalAuthHandlerServices } from './portal-auth/realm-unavailable.ts';
 import { CommercePortalAuthEmailDeliveryLive } from './portal-auth/provider/recovery/email-delivery.ts';
@@ -332,7 +333,9 @@ import { customerGroupDetailReadApiLive } from './customer-group-detail-read-ser
 import { customerGroupHistoryReadApiLive } from './customer-group-history-read-server.ts';
 import { customerGroupMembershipSourceReceiptReadApiLive } from './customer-group-membership-source-receipt-read-server.ts';
 import { customerGroupMembersReadApiLive } from './customer-group-members-read-server.ts';
+import { customerImpersonationSessionsReadApiLive } from './customer-impersonation-sessions-read-server.ts';
 import { customerPaymentTermEntitlementReadReadApiLive } from './customer-payment-term-entitlement-read-read-server.ts';
+import { customerPortalAccountsReadApiLive } from './customer-portal-accounts-read-server.ts';
 import { customerPriceGroupAssignmentReadReadApiLive } from './customer-price-group-assignment-read-read-server.ts';
 import { customerPriceGroupAssignmentReceiptReadApiLive } from './customer-price-group-assignment-receipt-read-server.ts';
 import { customerPriceGroupResolutionReadApiLive } from './customer-price-group-resolution-read-server.ts';
@@ -367,8 +370,8 @@ import { guestStorefrontDiscoveryContextReadApiLive } from './guest-storefront-d
 import { inventoryQualifiedContextReadApiLive } from './inventory-qualified-context-read-server.ts';
 import { invoiceRecipientResolutionReadApiLive } from './invoice-recipient-resolution-read-server.ts';
 import { issueGuestSessionActionApiLive } from './issue-guest-session-action-server.ts';
-import { issueStorefrontDiscoveryProofReadApiLive } from './issue-storefront-discovery-proof-read-server.ts';
 import { issuePurchasePurposeContextReadApiLive } from './issue-purchase-purpose-context-read-server.ts';
+import { issueStorefrontDiscoveryProofReadApiLive } from './issue-storefront-discovery-proof-read-server.ts';
 import { marketAffectedUseAssessmentReadApiLive } from './market-affected-use-assessment-read-server.ts';
 import { marketBootstrapPolicyCurrentReadApiLive } from './market-bootstrap-policy-current-read-server.ts';
 import { marketBootstrapResolutionReadApiLive } from './market-bootstrap-resolution-read-server.ts';
@@ -451,6 +454,7 @@ import { setDefaultBillingAddressActionApiLive } from './set-default-billing-add
 import { setDefaultDeliveryDestinationActionApiLive } from './set-default-delivery-destination-action-server.ts';
 import { signedInStorefrontDiscoveryContextReadApiLive } from './signed-in-storefront-discovery-context-read-server.ts';
 import { sourceProfileSubjectReadApiLive } from './source-profile-subject-read-server.ts';
+import { startCustomerImpersonationActionApiLive } from './start-customer-impersonation-action-server.ts';
 import { startPortalEnrollmentActionApiLive } from './start-portal-enrollment-action-server.ts';
 import { storefrontPurchasingContextReadApiLive } from './storefront-purchasing-context-read-server.ts';
 import { submitPurchaseApprovalRequestActionApiLive } from './submit-purchase-approval-request-action-server.ts';
@@ -752,6 +756,7 @@ const commercePortalAuthRealmPortsLive = Layer.mergeAll(
   // owner store it is built from rather than alongside its own consumer.
   CommercePortalAuthRecoveryReconciliationServiceLive,
   CommercePortalAuthStepUpHttpProviderUnavailableLive,
+  StaffImpersonationsLive,
 ).pipe(Layer.provideMerge(commercePortalAuthProviderRealmLive));
 const commercePortalAuthLifecycleLive = CommercePortalAuthSessionLifecycleLive.pipe(
   Layer.provideMerge(commercePortalAuthRealmPortsLive),
@@ -1754,7 +1759,9 @@ export const makeCommerceCustomerContextApiRuntime = (
     customerGroupHistoryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     customerGroupMembershipSourceReceiptReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     customerGroupMembersReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    customerImpersonationSessionsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     customerPaymentTermEntitlementReadReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    customerPortalAccountsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     customerPriceGroupAssignmentReadReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     customerPriceGroupAssignmentReceiptReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     customerPriceGroupResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -1789,8 +1796,8 @@ export const makeCommerceCustomerContextApiRuntime = (
     inventoryQualifiedContextReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     invoiceRecipientResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     issueGuestSessionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
-    issueStorefrontDiscoveryProofReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     issuePurchasePurposeContextReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    issueStorefrontDiscoveryProofReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     marketAffectedUseAssessmentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     marketBootstrapPolicyCurrentReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     marketBootstrapResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
@@ -1873,6 +1880,7 @@ export const makeCommerceCustomerContextApiRuntime = (
     setDefaultDeliveryDestinationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     signedInStorefrontDiscoveryContextReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     sourceProfileSubjectReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+    startCustomerImpersonationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     startPortalEnrollmentActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     storefrontPurchasingContextReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     submitPurchaseApprovalRequestActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -1914,6 +1922,8 @@ export const makeCommerceCustomerContextApiRuntime = (
         handlerAccessEnforcementLive,
       ),
     ),
+    // The staff Action and Reads of acting as a customer use the realm's own record of it.
+    Layer.provide(portalAuthRuntimeLive),
   );
   const resolvedApiHandlersLive = apiHandlersLive.pipe(
     Layer.provide(
