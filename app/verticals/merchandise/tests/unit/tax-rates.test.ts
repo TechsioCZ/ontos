@@ -16,6 +16,7 @@ import {
   Duration,
   Effect,
   Fiber,
+  Logger,
   Option,
   Ref,
   Result,
@@ -41,6 +42,8 @@ import {
   resolveVatRate,
   sellableRatesAt,
   TAX_CALL_TIMEOUT,
+  TAX_CALLER_PAUSE,
+  TAX_CALLER_PAUSES_MAX,
   TAX_NEGATIVE_FRESHNESS,
   TAX_REFRESH_TIMEOUT,
   shownTaxRates,
@@ -632,7 +635,7 @@ const problem = (tag: string, status: number, type: string) => ({
   type,
 });
 
-it('only the Shell saying Tax is not installed for the tenant reads as not installed; every other refusal is an outage', () => {
+it('only the Shell saying Tax is not installed for the tenant reads as not installed; a refused caller is no outage, the rest is', () => {
   expect(taxCallFailureOf(problem('GatewayForbiddenProblem', 403, GATEWAY_MODULE_NOT_INSTALLED_TYPE))).toMatchObject({
     kind: 'REFUSED',
   });
@@ -651,12 +654,24 @@ it('only the Shell saying Tax is not installed for the tenant reads as not insta
     kind: 'UNAVAILABLE',
     refusal: 'GatewayAuthenticationRequiredProblem 401 https://ontos.dev/problems/auth',
   });
-  // Tax itself not admitting the caller or not finding what was asked.
-  for (const refused of [
-    problem('ApplicableTaxRuleSetForbiddenProblem', 403, 'about:blank'),
-    problem('TaxRuleHistoryNotFoundProblem', 404, 'about:blank'),
+  // Tax itself not admitting the caller, on any of the three reads: about the caller, never an outage.
+  for (const tag of [
+    'ApplicableTaxRuleSetForbiddenProblem',
+    'SellerVatRegimeAtInstantForbiddenProblem',
+    'TaxRuleHistoryForbiddenProblem',
   ]) {
-    expect(taxCallFailureOf(refused).kind).toBe('UNAVAILABLE');
+    expect(taxCallFailureOf(problem(tag, 403, 'about:blank'))).toMatchObject({
+      kind: 'CALLER',
+      refusal: `${tag} 403 about:blank`,
+    });
+  }
+  // Tax not finding what was asked, not accepting the Shell's context or failing itself: an outage.
+  for (const failed of [
+    problem('TaxRuleHistoryNotFoundProblem', 404, 'about:blank'),
+    problem('ApplicableTaxRuleSetAuthenticationProblem', 401, 'about:blank'),
+    problem('ApplicableTaxRuleSetUnavailableProblem', 503, 'about:blank'),
+  ]) {
+    expect(taxCallFailureOf(failed).kind).toBe('UNAVAILABLE');
   }
   // No module credential configured at all, or no answer: an outage without a refusal.
   expect(taxCallFailureOf(new Error('Gateway delegation transport is unavailable'))).toEqual(
@@ -820,13 +835,219 @@ it.effect("a session that ended mid-call is the caller's refusal: no outage, no 
     // The next caller asks Tax again at once (no back-off), and gets the company's answer.
     yield* Effect.yieldNow;
     answer = Effect.succeed(TEST_TAX_BOOK);
-    const next = yield* readTaxRateBook(company).pipe(Effect.provideService(TaxRateSource, source));
+    const other: OperationalScope = { ...company, principalId: scopeOf(company.tenantId).principalId };
+    const next = yield* readTaxRateBook(other).pipe(Effect.provideService(TaxRateSource, source));
     expect(next.fetched?.book).toBe(TEST_TAX_BOOK);
     // Tax unreachable is an outage: the company waits before the next attempt.
     const offline = scopeOf(randomUUID());
     const down = { read: () => Effect.fail(new TaxRatesFailure({ kind: 'UNAVAILABLE' })) };
     yield* readTaxRateBook(offline).pipe(Effect.provideService(TaxRateSource, down));
     expect((yield* knownTaxRateBook(offline).pipe(Effect.provideService(TaxRateSource, down))).waiting).toBe(true);
+  }),
+);
+
+/** Two callers of one company, and a Tax that refuses the first one for a missing permission and answers the other. */
+const refusedAndAdmitted = Effect.gen(function* refusedAndAdmitted() {
+  const refused = scopeOf(randomUUID());
+  const admitted: OperationalScope = { ...refused, principalId: scopeOf(refused.tenantId).principalId };
+  const asked = yield* Ref.make<readonly string[]>([]);
+  const release = yield* Deferred.make<true>();
+  const source = {
+    read: (scope: OperationalScope) =>
+      Ref.update(asked, (callers) => [...callers, scope.principalId]).pipe(
+        Effect.andThen(
+          scope.principalId === refused.principalId
+            ? Deferred.await(release).pipe(
+                Effect.andThen(
+                  Effect.fail(taxCallFailureOf(problem('ApplicableTaxRuleSetForbiddenProblem', 403, 'about:blank'))),
+                ),
+              )
+            : Effect.succeed(TEST_TAX_BOOK),
+        ),
+      ),
+  };
+  return { admitted, asked, refused, release, source };
+});
+
+it.effect("a caller whose assertion ran out on the way does not stop the company's next caller from asking", () =>
+  Effect.gen(function* expiredThenAdmitted() {
+    const expired = scopeOf(randomUUID());
+    const admitted: OperationalScope = { ...expired, principalId: scopeOf(expired.tenantId).principalId };
+    const source = {
+      read: (scope: OperationalScope) =>
+        scope.principalId === expired.principalId
+          ? Effect.fail(
+              taxCallFailureOf({
+                ...problem('GatewayAuthenticationRequiredProblem', 401, 'https://ontos.dev/problems/auth'),
+                reason: 'subject_authentication_ended',
+              }),
+            )
+          : Effect.succeed(TEST_TAX_BOOK),
+    };
+    const failure = yield* currentTaxRateBook(expired).pipe(Effect.provideService(TaxRateSource, source), Effect.flip);
+    expect(failure.kind).toBe('CALLER');
+    const order = yield* currentTaxRateBook(admitted).pipe(Effect.provideService(TaxRateSource, source));
+    expect(order.book).toBe(TEST_TAX_BOOK);
+  }),
+);
+
+it.effect('a caller Tax refuses does not stop the next caller of the company from asking', () =>
+  Effect.gen(function* refusedThenAdmitted() {
+    const { admitted, refused, release, source } = yield* refusedAndAdmitted;
+    yield* Deferred.succeed(release, true);
+    const failure = yield* currentTaxRateBook(refused).pipe(Effect.provideService(TaxRateSource, source), Effect.flip);
+    expect(failure.kind).toBe('CALLER');
+    const order = yield* currentTaxRateBook(admitted).pipe(Effect.provideService(TaxRateSource, source));
+    expect(order.book).toBe(TEST_TAX_BOOK);
+  }),
+);
+
+it.effect(
+  "a caller waiting on a refresh Tax refuses for another caller asks with its own right; the refused one's own do not",
+  () =>
+    Effect.gen(function* joinedRefusal() {
+      for (const read of [
+        (scope: OperationalScope) => currentTaxRateBook(scope).pipe(Effect.map(({ book }) => book)),
+        (scope: OperationalScope) => readTaxRateBook(scope).pipe(Effect.map(({ fetched }) => fetched?.book)),
+      ]) {
+        const { admitted, asked, refused, release, source } = yield* refusedAndAdmitted;
+        const waiting = yield* Effect.forkChild(
+          Effect.all(
+            [Effect.result(currentTaxRateBook(refused)), Effect.result(currentTaxRateBook(refused)), read(admitted)],
+            { concurrency: 'unbounded' },
+          ).pipe(Effect.provideService(TaxRateSource, source)),
+        );
+        yield* TestClock.adjust('1 second');
+        expect(yield* Ref.get(asked)).toEqual([refused.principalId]);
+        yield* Deferred.succeed(release, true);
+        const [first, second, book] = yield* Fiber.join(waiting);
+        expect([Result.isFailure(first), Result.isFailure(second)]).toEqual([true, true]);
+        expect(book).toBe(TEST_TAX_BOOK);
+        expect(yield* Ref.get(asked)).toEqual([refused.principalId, admitted.principalId]);
+      }
+    }),
+);
+
+it.effect(
+  'a refused caller gets its refusal back without asking Tax until its pause ends; another caller asks at once',
+  () =>
+    Effect.gen(function* callerPause() {
+      const { admitted, asked, refused, release, source } = yield* refusedAndAdmitted;
+      yield* Deferred.succeed(release, true);
+      const attempt = currentTaxRateBook(refused).pipe(Effect.provideService(TaxRateSource, source), Effect.flip);
+      const first = yield* attempt;
+      yield* TestClock.adjust(Duration.subtract(TAX_CALLER_PAUSE, Duration.seconds(1)));
+      // No path of the same caller reaches Tax: a write, a read, a background refresh or a sync asked for by hand.
+      expect(yield* attempt).toMatchObject({ kind: 'CALLER', refusal: first.refusal });
+      yield* Effect.all([
+        readTaxRateBook(refused),
+        knownTaxRateBook(refused),
+        Effect.flip(refreshedTaxRateBook(refused)),
+      ]).pipe(Effect.provideService(TaxRateSource, source));
+      yield* Effect.yieldNow;
+      expect(yield* Ref.get(asked)).toEqual([refused.principalId]);
+      yield* TestClock.adjust('1 second');
+      yield* attempt;
+      expect(yield* Ref.get(asked)).toEqual([refused.principalId, refused.principalId]);
+      const order = yield* currentTaxRateBook(admitted).pipe(Effect.provideService(TaxRateSource, source));
+      expect(order.book).toBe(TEST_TAX_BOOK);
+      expect(yield* Ref.get(asked)).toEqual([refused.principalId, refused.principalId, admitted.principalId]);
+    }),
+);
+
+it.effect('remembers a fixed number of refused callers: the oldest one is dropped and may ask again', () =>
+  Effect.gen(function* boundedPauses() {
+    const { asked, refused, release, source } = yield* refusedAndAdmitted;
+    yield* Deferred.succeed(release, true);
+    const attempt = (sessionNumber: number) =>
+      currentTaxRateBook({ ...refused, authContextRef: `session:${String(sessionNumber)}` }).pipe(
+        Effect.provideService(TaxRateSource, source),
+        Effect.flip,
+      );
+    yield* Effect.forEach(EffectArray.range(0, TAX_CALLER_PAUSES_MAX), attempt, { concurrency: 1, discard: true });
+    const filled = TAX_CALLER_PAUSES_MAX + 1;
+    expect(yield* Ref.get(asked)).toHaveLength(filled);
+    yield* attempt(1);
+    expect(yield* Ref.get(asked)).toHaveLength(filled);
+    yield* attempt(0);
+    expect(yield* Ref.get(asked)).toHaveLength(filled + 1);
+  }),
+);
+
+const { delegatedByPrincipalId, trustedStorefrontId } = TrustedPrincipalContextSchema.fields;
+const agentOf = Schema.decodeUnknownSync(delegatedByPrincipalId)(randomUUID());
+const storefront = Schema.decodeUnknownSync(trustedStorefrontId)('shop');
+
+it.effect('a refused service account, workload or storefront is an error in the log, a refused person a warning', () =>
+  Effect.gen(function* refusalLevels() {
+    const levelOf = Effect.fn('levelOf')(function* levelOf(subject: Partial<OperationalScope>) {
+      const { refused, release, source } = yield* refusedAndAdmitted;
+      yield* Deferred.succeed(release, true);
+      const scope: OperationalScope = { ...refused, ...subject };
+      const lines: { readonly level: string; readonly text: string }[] = [];
+      const capture = Logger.make((options) => {
+        lines.push({ level: options.logLevel, text: JSON.stringify(Logger.formatStructured.log(options)) });
+      });
+      yield* currentTaxRateBook(scope).pipe(
+        Effect.provideService(TaxRateSource, source),
+        Effect.provideService(Logger.CurrentLoggers, new Set([capture])),
+        Effect.flip,
+      );
+      // Neither line names the caller.
+      for (const { text } of lines) {
+        expect(text).not.toContain(scope.principalId);
+        expect(text).not.toContain(scope.authContextRef);
+      }
+      return lines.map(({ level }) => level);
+    });
+    expect(yield* levelOf({ authMethod: 'session' })).toEqual(['Warn']);
+    // A signed-in customer of a storefront is a person too.
+    expect(yield* levelOf({ authMethod: 'session', trustedStorefrontId: storefront })).toEqual(['Warn']);
+    expect(yield* levelOf({ authMethod: 'oauth_connection' })).toEqual(['Warn']);
+    expect(yield* levelOf({ authMethod: 'oauth_connection', delegatedByPrincipalId: agentOf })).toEqual(['Error']);
+    expect(yield* levelOf({ authMethod: 'api_key' })).toEqual(['Error']);
+    expect(yield* levelOf({ authMethod: 'api_key', trustedStorefrontId: storefront })).toEqual(['Error']);
+    expect(yield* levelOf({ authMethod: 'system' })).toEqual(['Error']);
+  }),
+);
+
+it.effect('one expired token does not pause the shop: its next call asks Tax at once, and the log has a warning', () =>
+  Effect.gen(function* expiredShopToken() {
+    const shop: OperationalScope = {
+      ...scopeOf(randomUUID()),
+      authMethod: 'api_key',
+      trustedStorefrontId: storefront,
+    };
+    const calls = yield* Ref.make(0);
+    const source = {
+      read: () =>
+        Ref.updateAndGet(calls, (count) => count + 1).pipe(
+          Effect.flatMap((call) =>
+            call === 1
+              ? Effect.fail(
+                  taxCallFailureOf({
+                    ...problem('GatewayAuthenticationRequiredProblem', 401, 'https://ontos.dev/problems/auth'),
+                    reason: 'subject_authentication_ended',
+                  }),
+                )
+              : Effect.succeed(TEST_TAX_BOOK),
+          ),
+        ),
+    };
+    const levels: string[] = [];
+    const capture = Logger.make(({ logLevel }) => {
+      levels.push(logLevel);
+    });
+    const failure = yield* currentTaxRateBook(shop).pipe(
+      Effect.provideService(TaxRateSource, source),
+      Effect.provideService(Logger.CurrentLoggers, new Set([capture])),
+      Effect.flip,
+    );
+    expect(failure).toMatchObject({ kind: 'CALLER', refusal: 'subject_authentication_ended' });
+    expect(levels).toEqual(['Warn']);
+    const next = yield* currentTaxRateBook(shop).pipe(Effect.provideService(TaxRateSource, source));
+    expect(next.book).toBe(TEST_TAX_BOOK);
+    expect(yield* Ref.get(calls)).toBe(2);
   }),
 );
 

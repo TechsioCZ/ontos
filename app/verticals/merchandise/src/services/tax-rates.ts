@@ -18,20 +18,7 @@ import {
   executeSellerVatRegimeAtInstantWithAuthorization,
   executeTaxRuleHistoryWithAuthorization,
 } from '@app/tax/api/client';
-import {
-  Context,
-  DateTime,
-  Deferred,
-  Duration,
-  Effect,
-  Exit,
-  Match,
-  Option,
-  Redacted,
-  Ref,
-  Result,
-  Schema,
-} from 'effect';
+import { Context, DateTime, Deferred, Duration, Effect, Match, Option, Redacted, Ref, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import { TaxRuleRevisionIdSchema, VatPercentSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
@@ -63,6 +50,10 @@ export const TAX_CALL_TIMEOUT = Duration.seconds(10);
 export const CONFIRMED_RATES_MAX_AGE = Duration.hours(24);
 /** After a refresh that got no answer, the wait before the next one: doubling from this up to {@link TAX_RATE_FRESHNESS}. */
 export const TAX_RETRY_FIRST = Duration.minutes(1);
+/** How long a caller that was itself refused is answered with that refusal before it may ask Tax again. */
+export const TAX_CALLER_PAUSE = Duration.seconds(30);
+/** At most this many refused callers are remembered per process; the oldest is dropped first. */
+export const TAX_CALLER_PAUSES_MAX = 500;
 /** Both classifications and the regime are read side by side; nothing else fans out. */
 const TAX_READ_CONCURRENCY = 3;
 
@@ -382,10 +373,11 @@ export const taxRateViews = (book: TaxRateBook, at: DateTime.Utc): TaxRateView[]
  * Tax could not answer the company's rates. `REFUSED`: Tax is not installed for the tenant (absent, switched off or
  * retired with the tenant), exactly as the Shell says when it refuses the module call for that reason. `UNAVAILABLE`:
  * everything else, an outage: Tax or the Shell did not answer, or refused the call for another reason (Tax suspended
- * or quarantined for now, a missing or retired module credential, another release, a requester not admitted), named
- * in `refusal`; the stored rates keep serving under the outage rule. `CALLER`: the Shell refused this caller, not the
- * company's call (the person's session ended, or the person may not act for the company here): no outage and no wait
- * for the company; the stored rates serve this read and the next caller asks again.
+ * or quarantined for now, a missing or retired module credential, another release), named in `refusal`; the stored
+ * rates keep serving under the outage rule. `CALLER`: the Shell or Tax refused this caller, not the company's call (the
+ * session ended, the caller may not act for the company here, or has no right to Tax's rates): no outage and no wait
+ * for the company; the stored rates serve this read, only this caller pauses ({@link TAX_CALLER_PAUSE}) and the next
+ * caller asks again.
  */
 export class TaxRatesFailure extends Schema.TaggedError<TaxRatesFailure>()('TaxRatesFailure', {
   cause: Schema.optionalKey(Schema.Defect()),
@@ -428,9 +420,21 @@ const CallerRefusalSchema = Schema.Struct({
     'originator_company_not_recorded',
     'originator_not_admitted',
     'scope_refused',
+    'subject_assertion_finite',
+    'subject_assertion_kind_mismatch',
     'subject_authentication_ended',
     'subject_not_delegable',
   ]),
+});
+
+/** Tax's own refusal of the caller on any of the three reads: the caller has no right to it, Tax itself is well. */
+const TaxForbiddenSchema = Schema.Struct({
+  _tag: Schema.Literals([
+    'ApplicableTaxRuleSetForbiddenProblem',
+    'SellerVatRegimeAtInstantForbiddenProblem',
+    'TaxRuleHistoryForbiddenProblem',
+  ]),
+  status: Schema.Literal(403),
 });
 
 /**
@@ -444,10 +448,9 @@ export const taxCallFailureOf = (cause: unknown): TaxRatesFailure => {
   if (Schema.is(CallerRefusalSchema)(cause)) {
     return new TaxRatesFailure({ cause, kind: 'CALLER', refusal: cause.reason });
   }
+  const kind = Schema.is(TaxForbiddenSchema)(cause) ? 'CALLER' : 'UNAVAILABLE';
   const refusal = refusalOf(cause);
-  return refusal === undefined
-    ? new TaxRatesFailure({ cause, kind: 'UNAVAILABLE' })
-    : new TaxRatesFailure({ cause, kind: 'UNAVAILABLE', refusal });
+  return refusal === undefined ? new TaxRatesFailure({ cause, kind }) : new TaxRatesFailure({ cause, kind, refusal });
 };
 
 interface TaxCallOptions {
@@ -610,14 +613,20 @@ export const TaxRateSource = Context.Reference<TaxRateSourceService>('@app/merch
   defaultValue: () => ({ read: fetchTaxRateBook }),
 });
 
+/** One refresh of a company in flight: whose right it asks Tax with, and where its outcome arrives. */
+interface TaxRefresh {
+  readonly caller: string;
+  readonly done: Deferred.Deferred<FetchedTaxRates, TaxRatesFailure>;
+}
+
 /** What this process last learned from Tax about one company, and the refresh in flight, if any. */
 interface CompanyTaxAnswer {
   /** Tax's last answer (kept through a later outage, dropped by a refusal). */
   readonly fetched?: FetchedTaxRates | undefined;
   /** The single refresh of this company in flight; every caller joins it instead of asking Tax again. */
-  readonly inflight?: Deferred.Deferred<FetchedTaxRates, TaxRatesFailure>;
+  readonly inflight?: TaxRefresh;
   /** The refresh in flight already made one staff read wait its whole wait: later reads do not wait on it again. */
-  readonly inflightWaitedOut?: Deferred.Deferred<FetchedTaxRates, TaxRatesFailure>;
+  readonly inflightWaitedOut?: TaxRefresh;
   /** Tax refused the company at the last refresh (not installed for it, or no longer admits Merchandise). */
   readonly refused: boolean;
   /** The last renewal of a still usable answer that got none: the next one waits {@link TAX_RETRY_FIRST}. */
@@ -629,12 +638,47 @@ interface CompanyTaxAnswer {
 /** Per process: one entry per company. Immutable maps, so readers never see a torn entry. */
 const companyAnswers = Ref.makeUnsafe<ReadonlyMap<string, CompanyTaxAnswer>>(new Map());
 const companyKey = (scope: OperationalScope) => `${scope.tenantId}|${scope.legalEntityId ?? ''}`;
+/** Who asks: a refusal holds for this principal in this session only. */
+const callerKey = (scope: OperationalScope) => `${scope.principalId}|${scope.authContextRef}`;
+
+/** The refusal one caller got for one company, and when. */
+interface CallerPause {
+  readonly refusal: string | undefined;
+  readonly refusedAt: DateTime.Utc;
+}
+
+/** Per process, oldest first, at most {@link TAX_CALLER_PAUSES_MAX} entries. */
+const callerPauses = Ref.makeUnsafe<ReadonlyMap<string, CallerPause>>(new Map());
+/** A job names every run anew, so its pause holds for the workload; everyone else's for the same session or key. */
+const pauseKey = (scope: OperationalScope) =>
+  `${companyKey(scope)}|${scope.authMethod === 'system' ? scope.principalId : callerKey(scope)}`;
+const pauseCaller = (scope: OperationalScope, pause: CallerPause) =>
+  Ref.update(callerPauses, (pauses) => {
+    const key = pauseKey(scope);
+    const others = [...pauses].filter(([other]) => other !== key);
+    return new Map([...others, [key, pause] as const].slice(-TAX_CALLER_PAUSES_MAX));
+  });
+
 const NO_ANSWER: CompanyTaxAnswer = { refused: false };
 const entryOf = (answers: ReadonlyMap<string, CompanyTaxAnswer>, key: string) => answers.get(key) ?? NO_ANSWER;
 
 /** Whether `since` is at most `window` before `now`, and not after it. */
 const isWithin = (since: DateTime.Utc, window: Duration.Duration, now: DateTime.Utc) =>
   !DateTime.isGreaterThan(since, now) && Duration.isLessThan(ageOf(since, now), window);
+
+/** The refusal this caller still pauses on, if any. */
+const pausedRefusal = Effect.fn('Merchandise.pausedTaxRefusal')(function* pausedRefusal(scope: OperationalScope) {
+  const pause = (yield* Ref.get(callerPauses)).get(pauseKey(scope));
+  if (pause === undefined || !isWithin(pause.refusedAt, TAX_CALLER_PAUSE, yield* DateTime.now)) {
+    return Option.none<TaxRatesFailure>();
+  }
+  const nextAttemptAt = DateTime.addDuration(pause.refusedAt, TAX_CALLER_PAUSE);
+  return Option.some(
+    pause.refusal === undefined
+      ? new TaxRatesFailure({ kind: 'CALLER', nextAttemptAt })
+      : new TaxRatesFailure({ kind: 'CALLER', nextAttemptAt, refusal: pause.refusal }),
+  );
+});
 
 /** An answer that prices the company is used for the full window; one that does not (nothing declared yet) briefly. */
 const freshnessOf = (fetched: FetchedTaxRates, now: DateTime.Utc) =>
@@ -678,39 +722,47 @@ const answerAfter = (
     : { fetched: kept.fetched, refused: false, retry };
 };
 
+/** The company's entry without its refresh in flight. */
+const withoutRefresh = ({ inflight: _ended, inflightWaitedOut: _waited, ...rest }: CompanyTaxAnswer) => rest;
+
 /**
- * Ends a refresh. One that recorded its outcome only leaves its entry. One that ended without an outcome (its read died,
- * or the process stopped it) is an attempt without an answer like any outage: its wait is recorded, its waiters learn
- * Tax is unavailable (never an interruption), and it is logged.
+ * Ends a refresh that ended without an outcome (its read died, or the process stopped it): an attempt without an answer
+ * like any outage. Its wait is recorded, its waiters learn Tax is unavailable (never an interruption), and it is logged.
  */
-const settleRefresh = Effect.fn('Merchandise.settleTaxRatesRefresh')(function* settleRefresh(
+const settleLostRefresh = Effect.fn('Merchandise.settleTaxRatesRefresh')(function* settleLostRefresh(
   key: string,
-  done: Deferred.Deferred<FetchedTaxRates, TaxRatesFailure>,
-  recorded: boolean,
+  refresh: TaxRefresh,
   explicit: boolean,
 ) {
   const at = yield* DateTime.now;
   const lost = new TaxRatesFailure({ kind: 'UNAVAILABLE' });
-  if (!recorded) {
-    yield* Effect.logError('Reading VAT rates from Tax ended without an answer; counted as a failed attempt');
-  }
+  yield* Effect.logError('Reading VAT rates from Tax ended without an answer; counted as a failed attempt');
   yield* Ref.update(companyAnswers, (answers) => {
     const entry = entryOf(answers, key);
-    if (entry.inflight !== done) {
-      return answers;
-    }
-    const { inflight: _ended, inflightWaitedOut: _waited, ...rest } = entry;
-    return new Map([...answers, [key, recorded ? rest : answerAfter(rest, Result.fail(lost), at, explicit)]]);
+    return entry.inflight === refresh
+      ? new Map([...answers, [key, answerAfter(withoutRefresh(entry), Result.fail(lost), at, explicit)]])
+      : answers;
   });
-  yield* Deferred.fail(done, lost);
+  yield* Deferred.fail(refresh.done, lost);
 });
 
-/** Says why a refresh got no answer: a refusal of the call is logged loudly, it is an outage of the price guard. */
-const logFailedRefresh = (failure: TaxRatesFailure) => {
+/** A person: a session, support acting as one, or a connection acting as the person itself (not as its agent). */
+const isPerson = ({ authMethod, delegatedByPrincipalId }: OperationalScope) =>
+  authMethod === 'session' ||
+  authMethod === 'support_impersonation' ||
+  (authMethod === 'oauth_connection' && delegatedByPrincipalId === undefined);
+
+/**
+ * Says why a refresh got no answer: a refusal of the call is logged loudly, it is an outage of the price guard. So is
+ * a refused service account, workload or storefront (a broken setup or release); one refused person is a warning.
+ */
+const logFailedRefresh = (failure: TaxRatesFailure, scope: OperationalScope) => {
   if (failure.kind === 'CALLER') {
-    return Effect.logInfo('The Shell refused this caller a call to Tax; the stored VAT rates serve this read').pipe(
-      Effect.annotateLogs({ reason: failure.refusal ?? 'unknown' }),
-    );
+    return (
+      isPerson(scope) || failure.refusal === 'subject_authentication_ended'
+        ? Effect.logWarning('This person was refused a call to Tax; the stored VAT rates serve this read')
+        : Effect.logError('A service account or workload was refused a call to Tax; the stored VAT rates serve it')
+    ).pipe(Effect.annotateLogs({ authMethod: scope.authMethod, reason: failure.refusal ?? 'unknown' }));
   }
   if (failure.kind === 'REFUSED') {
     return Effect.logWarning('Tax is not installed for the company: nothing of it sells until it is');
@@ -722,10 +774,13 @@ const logFailedRefresh = (failure: TaxRatesFailure) => {
       ).pipe(Effect.annotateLogs({ refusal: failure.refusal }));
 };
 
-/** The leader of a refresh: asks Tax once, records the outcome and releases every caller waiting for it. */
+/**
+ * The leader of a refresh: asks Tax once, records the outcome, which ends the refresh, and then releases every caller
+ * waiting for it, so one that asks again starts a new refresh.
+ */
 const runRefresh = Effect.fn('Merchandise.runTaxRatesRefresh')(function* runRefresh(
   scope: OperationalScope,
-  done: Deferred.Deferred<FetchedTaxRates, TaxRatesFailure>,
+  { done }: TaxRefresh,
   explicit: boolean,
 ) {
   const source = yield* TaxRateSource;
@@ -747,14 +802,22 @@ const runRefresh = Effect.fn('Merchandise.runTaxRatesRefresh')(function* runRefr
     ),
   );
   if (Result.isFailure(read)) {
-    yield* logFailedRefresh(read.failure);
+    yield* logFailedRefresh(read.failure, scope);
   }
   const at = yield* DateTime.now;
+  if (
+    Result.isFailure(read) &&
+    read.failure.kind === 'CALLER' &&
+    read.failure.refusal !== 'subject_authentication_ended'
+  ) {
+    // Before the refresh ends, so the same caller cannot start another one in between.
+    yield* pauseCaller(scope, { refusal: read.failure.refusal, refusedAt: at });
+  }
   const result = read.pipe(Result.map((book): FetchedTaxRates => ({ book, fetchedAt: askedAt })));
   const key = companyKey(scope);
   yield* Ref.update(
     companyAnswers,
-    (answers) => new Map([...answers, [key, answerAfter(entryOf(answers, key), result, at, explicit)]]),
+    (answers) => new Map([...answers, [key, answerAfter(withoutRefresh(entryOf(answers, key)), result, at, explicit)]]),
   );
   yield* Result.isSuccess(result) ? Deferred.succeed(done, result.success) : Deferred.fail(done, result.failure);
 });
@@ -769,7 +832,10 @@ const refreshOf = (scope: OperationalScope, explicit = false) =>
   Effect.uninterruptible(
     Effect.gen(function* registerRefresh() {
       const key = companyKey(scope);
-      const created = yield* Deferred.make<FetchedTaxRates, TaxRatesFailure>();
+      const created: TaxRefresh = {
+        caller: callerKey(scope),
+        done: yield* Deferred.make<FetchedTaxRates, TaxRatesFailure>(),
+      };
       const joined = yield* Ref.modify(companyAnswers, (answers) => {
         const current = entryOf(answers, key);
         return current.inflight === undefined
@@ -781,12 +847,35 @@ const refreshOf = (scope: OperationalScope, explicit = false) =>
       }
       yield* runRefresh(scope, created, explicit).pipe(
         Effect.interruptible,
-        Effect.onExit((exit) => settleRefresh(key, created, Exit.isSuccess(exit), explicit)),
+        Effect.onError(() => settleLostRefresh(key, created, explicit)),
         Effect.forkDetach,
       );
       return created;
     }),
   ).pipe(Effect.withSpan('Merchandise.refreshTaxRates'));
+
+/** Starts (or joins) the company's refresh without waiting for it, unless this caller pauses after its own refusal. */
+const refreshInBackground = (scope: OperationalScope) =>
+  pausedRefusal(scope).pipe(Effect.flatMap((paused) => (Option.isSome(paused) ? Effect.void : refreshOf(scope))));
+
+/**
+ * The outcome of the company's refresh; a caller that pauses after its own refusal gets that refusal at once. One that
+ * was refused for another caller says nothing about this one, so this caller then asks with its own right.
+ */
+const refreshOutcome = (scope: OperationalScope, explicit = false): Effect.Effect<FetchedTaxRates, TaxRatesFailure> =>
+  pausedRefusal(scope).pipe(
+    Effect.flatMap(
+      Option.match({ onNone: () => refreshOf(scope, explicit), onSome: (refusal) => Effect.fail(refusal) }),
+    ),
+    Effect.flatMap(({ caller, done }) =>
+      Deferred.await(done).pipe(
+        Effect.catchIf(
+          (failure) => failure.kind === 'CALLER' && caller !== callerKey(scope),
+          () => refreshOutcome(scope, explicit),
+        ),
+      ),
+    ),
+  );
 
 /** What this process knows from Tax about the company. */
 export interface KnownTaxRates {
@@ -826,7 +915,7 @@ const knownRenewing = Effect.fn('Merchandise.knownTaxRatesRenewing')(function* k
   const [answers, now] = yield* Effect.all([Ref.get(companyAnswers), DateTime.now], { concurrency: 1 });
   const answer = yield* known(scope);
   if (renewalDue(entryOf(answers, companyKey(scope)), now)) {
-    yield* refreshOf(scope);
+    yield* refreshInBackground(scope);
   }
   return answer;
 });
@@ -841,14 +930,14 @@ export const knownTaxRateBook = Effect.fn('Merchandise.knownTaxRateBook')(functi
 ) {
   const answer = yield* knownRenewing(scope);
   if (answer.fetched === undefined && !answer.waiting) {
-    yield* refreshOf(scope);
+    yield* refreshInBackground(scope);
   }
   return answer;
 });
 
 const awaitRefresh = (scope: OperationalScope, explicit = false) =>
-  refreshOf(scope, explicit).pipe(
-    Effect.flatMap((pending) => Deferred.await(pending).pipe(Effect.timeoutOption(TAX_REFRESH_TIMEOUT))),
+  refreshOutcome(scope, explicit).pipe(
+    Effect.timeoutOption(TAX_REFRESH_TIMEOUT),
     Effect.flatMap(
       Option.match({
         onNone: () => Effect.fail(new TaxRatesFailure({ kind: 'UNAVAILABLE' })),
@@ -878,14 +967,13 @@ export const readTaxRateBook = Effect.fn('Merchandise.readTaxRateBook')(function
     // A read already waited out this refresh: Tax is slow now; this read serves the stored rates at once.
     return answer;
   }
-  const pending = yield* refreshOf(scope);
-  const fetched = yield* Deferred.await(pending).pipe(Effect.timeoutOption(TAX_REFRESH_TIMEOUT), Effect.option);
+  const fetched = yield* refreshOutcome(scope).pipe(Effect.timeoutOption(TAX_REFRESH_TIMEOUT), Effect.option);
   if (Option.isSome(fetched) && Option.isNone(fetched.value)) {
     yield* Ref.update(companyAnswers, (answers) => {
       const current = entryOf(answers, key);
-      return current.inflight === pending
-        ? new Map([...answers, [key, { ...current, inflightWaitedOut: pending }]])
-        : answers;
+      return current.inflight === undefined
+        ? answers
+        : new Map([...answers, [key, { ...current, inflightWaitedOut: current.inflight }]]);
     });
   }
   const got = Option.flatten(fetched);
