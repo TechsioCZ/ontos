@@ -268,8 +268,9 @@ export interface SymmyIngressGroupContract extends HttpApiGroup.HttpApiGroup<'sy
 
 /** Internal fixture inputs and outputs. The real wire DTO and governed owner response require their own acceptance. */
 export const SymmyIngressGroup: SymmyIngressGroupContract = HttpApiGroup.make('symmy')
-  .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: 'error' })
-  .annotate(HttpApi.QueryParseOptions, { onExcessProperty: 'error' })
+  // Every failing field is collected, so one refused request tells the integrator all of them.
+  .annotate(HttpApi.PayloadParseOptions, { errors: 'all', onExcessProperty: 'error' })
+  .annotate(HttpApi.QueryParseOptions, { errors: 'all', onExcessProperty: 'error' })
   // Shell's OpenAPI describes endpoints callable through the normal Shell mount.
   .annotate(OpenApi.Exclude, true)
   .add(

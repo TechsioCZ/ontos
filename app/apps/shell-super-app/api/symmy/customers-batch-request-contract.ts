@@ -10,6 +10,7 @@ import { Result, Schema } from 'effect';
 const isStorable = (text: string) => text.isWellFormed() && !text.includes('\u0000');
 const storable = Schema.makeFilter(
   (text: string) => isStorable(text) || 'Text must contain only Unicode scalar values and no NUL',
+  { expected: 'only Unicode scalar values and no NUL' },
 );
 const boundedText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300), storable);
 /** The names and the label are the owners' own, so what Party or Commerce cannot store is refused here with 400. */
@@ -26,11 +27,13 @@ const SymmyOfficialIdentifierSchema = Schema.Struct({
   type: Schema.Literals(['ICO', 'CZ_DIC']),
   value: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(100), storable),
 }).check(
-  Schema.makeFilter(({ type, value }) =>
-    type === 'ICO' ||
-    Result.isSuccess(Schema.decodeUnknownResult(OfficialIdentifierInputSchema)({ identifierType: type, value }))
-      ? undefined
-      : `invalid ${type} value`,
+  Schema.makeFilter(
+    ({ type, value }) =>
+      type === 'ICO' ||
+      Result.isSuccess(Schema.decodeUnknownResult(OfficialIdentifierInputSchema)({ identifierType: type, value }))
+        ? undefined
+        : `invalid ${type} value`,
+    { expected: 'a valid CZ_DIC value' },
   ),
 );
 
@@ -46,13 +49,15 @@ const SymmyAddressSchema = Schema.Struct({
       (address) =>
         Object.values(address).every((line) => line === undefined || isStorable(line)) ||
         'Address lines must contain only Unicode scalar values and no NUL',
+      { expected: 'address lines with only Unicode scalar values and no NUL' },
     ),
   ),
   purposes: Schema.Array(Schema.Literals(['BILLING', 'DELIVERY'])).check(
     Schema.isMinLength(1),
     Schema.isMaxLength(2),
-    Schema.makeFilter((purposes) =>
-      new Set(purposes).size === purposes.length ? undefined : 'Address purposes must be unique',
+    Schema.makeFilter(
+      (purposes) => (new Set(purposes).size === purposes.length ? undefined : 'Address purposes must be unique'),
+      { expected: 'unique address purposes' },
     ),
   ),
 });
@@ -62,10 +67,12 @@ const shared = {
   contacts: Schema.optionalKey(
     Schema.Array(Schema.Union([EmailContactSchema, PhoneContactSchema])).check(
       Schema.isMaxLength(10),
-      Schema.makeFilter((contacts) =>
-        contacts.filter((contact) => contact.type === 'EMAIL' && contact.usage === 'DOCUMENTS').length > 1
-          ? 'A customer has at most one DOCUMENTS e-mail'
-          : undefined,
+      Schema.makeFilter(
+        (contacts) =>
+          contacts.filter((contact) => contact.type === 'EMAIL' && contact.usage === 'DOCUMENTS').length > 1
+            ? 'A customer has at most one DOCUMENTS e-mail'
+            : undefined,
+        { expected: 'at most one DOCUMENTS e-mail' },
       ),
     ),
   ),
