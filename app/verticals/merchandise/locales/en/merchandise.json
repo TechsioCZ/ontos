@@ -806,6 +806,7 @@
           "partial": "Some prices for this SKU could not be verified. Select “Unverified prices” in the filter to review them.",
           "noVariants": "No variants match your search.",
           "empty": "OntOS has no customer price lists for this company.",
+          "noneCurrent": "No price list is active now. Use the status filter to show the others.",
           "basis": "Per {{quantity}} {{unit}} · {{channel}} · {{market}} · {{currency}}",
           "list": "Price list",
           "classLabel": "Class",
