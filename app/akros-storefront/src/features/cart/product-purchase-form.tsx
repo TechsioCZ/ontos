@@ -354,6 +354,9 @@ const VariantBuyLabel = ({
   );
 };
 
+const orderControlClassName = (isPackage: boolean) =>
+  `sf-variant-table__quantity-control @max-sf-variant-table/sf-variants:grid-cols-[var(--dimension-44)_minmax(0,1fr)_var(--dimension-44)]!${isPackage ? " max-md:hidden!" : ""}`;
+
 const quantityDescription = (
   inputId: string,
   error: boolean,
@@ -436,7 +439,7 @@ const VariantOrderControl = ({ mode, product, variant }: VariantOrderControlProp
       step={step}
       value={selectedQuantity}
     >
-      <NumericInput.Control className="sf-variant-table__quantity-control @max-sf-variant-table/sf-variants:grid-cols-[var(--dimension-44)_minmax(0,1fr)_var(--dimension-44)]!">
+      <NumericInput.Control className={orderControlClassName(isPackage)}>
         <NumericInput.DecrementTrigger
           aria-label={countsPackages ? cs.product.decrementPackages : cs.product.decrementQuantity}
           icon="token-icon-minus"
@@ -456,7 +459,7 @@ const VariantOrderControl = ({ mode, product, variant }: VariantOrderControlProp
         block={!isPackage}
         className={
           isPackage
-            ? "sf-variant-table__buy-button sf-variant-table__buy-button--package w-(--sf-variant-table-package-button-width) max-w-full justify-self-end @max-sf-variant-table/sf-variants:h-(--dimension-48)! @max-sf-variant-table/sf-variants:w-full!"
+            ? "sf-variant-table__buy-button sf-variant-table__buy-button--package w-(--sf-variant-table-package-button-width) max-w-full justify-self-end max-md:col-span-2! @max-sf-variant-table/sf-variants:h-(--dimension-48)! @max-sf-variant-table/sf-variants:w-full!"
             : "sf-variant-table__buy-button @max-sf-variant-table/sf-variants:h-(--dimension-48)! @max-sf-variant-table/sf-variants:min-h-(--dimension-44) @max-sf-variant-table/sf-variants:whitespace-normal! @max-sf-variant-table/sf-variants:[&>span]:flex-col! @max-sf-variant-table/sf-variants:[&>span]:items-center! @max-sf-variant-table/sf-variants:[&>span]:leading-(--sf-variant-table-compact-button-line-height)! @max-sf-variant-table/sf-variants:[&_small]:text-xs!"
         }
         disabled={disabled}
