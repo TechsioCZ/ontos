@@ -3,8 +3,9 @@ import { Schema, Struct } from 'effect';
 /**
  * Everything a staff member may do as the customer, by operation name, and whether it reads or changes. The list is
  * closed: an operation that is not on it is refused and recorded, so a new route stays shut until it is added here. Not
- * on it on purpose: the password, e-mail, second factor, consents, invitations and company access, the start or change
- * of a payment, and deleting the account. Names with a module of the Storefront API (`me.read`) are its route keys.
+ * on it on purpose: the password, e-mail, the own profile's change (it carries the contact e-mail), second factor,
+ * consents, invitations and company access, the start or change of a payment, and deleting the account. Names with a
+ * module of the Storefront API (`me.read`) are its route keys.
  */
 export const STAFF_SESSION_OPERATIONS = {
   'account.read': 'read',
@@ -35,7 +36,6 @@ export const STAFF_SESSION_OPERATIONS = {
   'order.read': 'read',
   'order.settle-submission': 'write',
   'profile.read': 'read',
-  'profile.update': 'write',
   'retail-address-book.add': 'write',
   'retail-address-book.clear-default-billing': 'write',
   'retail-address-book.clear-default-delivery': 'write',

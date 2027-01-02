@@ -69,7 +69,13 @@ export class StaffSessionRefused extends Data.TaggedError('StaffSessionRefused')
  * What a realm route does for its session: its own operation, or the one the shop states for the work that follows. The
  * ones only the customer does are named as well, so their refusal says what was refused.
  */
-export type RealmOperation = 'company.claim' | 'consent.update' | 'password.change' | 'stated' | StaffSessionOperation;
+export type RealmOperation =
+  | 'company.claim'
+  | 'consent.update'
+  | 'password.change'
+  | 'profile.update'
+  | 'stated'
+  | StaffSessionOperation;
 const REDEEM = 'redeem-code';
 
 /**

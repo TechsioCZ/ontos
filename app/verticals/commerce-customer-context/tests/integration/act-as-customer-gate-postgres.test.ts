@@ -289,6 +289,7 @@ it.layer(ActAsCustomerWorldLive.pipe(Layer.provideMerge(nodeLayer)), {
         'counterparty-access-change.grant',
         'account.delete',
         'email.change',
+        'profile.update',
       ];
       for (const operation of forbidden) {
         expect([operation, yield* tenant.read(tenant.cookie, { operation })]).toEqual([
