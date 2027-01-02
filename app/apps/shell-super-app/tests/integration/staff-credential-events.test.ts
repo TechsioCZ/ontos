@@ -461,18 +461,10 @@ const passwordEndsSessions = Effect.gen(function* passwordEndsSessionsCase() {
   }
   expect(trail[0]?.requestEvidence).toMatchObject({ browser: 'Edg/159', realIp: '203.0.113.66' });
 
-  // What was tied to the browser session ends with it. A connected app holds offline access of its own and stays.
-  const [access] = yield* admin.select().from(oauthAccessToken).where(eq(oauthAccessToken.clientId, clientId));
-  expect(access?.revoked).toBeInstanceOf(Date);
-  const refresh = yield* admin
-    .select()
-    .from(oauthRefreshToken)
-    .where(eq(oauthRefreshToken.clientId, clientId))
-    .orderBy(asc(oauthRefreshToken.id));
-  expect(refresh.map(({ revoked, sessionId }) => ({ ended: revoked !== null, sessionId }))).toEqual([
-    { ended: true, sessionId: null },
-    { ended: false, sessionId: null },
-  ]);
+  // Nothing an app could still use is kept, offline access included; `password-connected-apps` proves the connections.
+  for (const table of [oauthAccessToken, oauthRefreshToken]) {
+    expect(yield* admin.$count(table, eq(table.clientId, clientId))).toBe(0);
+  }
 });
 
 const passwordKeptWhenSessionsStay = Effect.gen(function* passwordKeptWhenSessionsStayCase() {

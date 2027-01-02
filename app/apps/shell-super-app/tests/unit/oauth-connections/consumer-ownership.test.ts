@@ -143,6 +143,10 @@ const scriptedDatabase = scriptedPgClientLayer(
         if (sql.startsWith('select') && sql.includes('"user"')) {
           return Effect.succeed([{ banned: false, emailVerified: true, name: session.displayName }]);
         }
+        // An approval asks, in its own transaction, whether the approving person's session still exists.
+        if (sql.startsWith('select') && sql.includes('from "auth"."session"')) {
+          return Effect.succeed([{ id: session.sessionId }]);
+        }
         return Effect.die(`Unexpected OAuth consumer SQL: ${sql}`);
       }),
     ),

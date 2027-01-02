@@ -12,6 +12,7 @@ import type { CoreDatabaseExecutor, CoreTransaction } from '../db/types.ts';
 import type {
   OAuthGrantRecord,
   OAuthGrantActivation,
+  OAuthGrantApproval,
   OAuthGrantDraft,
   OAuthGrantListFilter,
   OAuthGrantKey,
@@ -91,7 +92,7 @@ const sameKey = (key: OAuthGrantKey): SQL[] => [
  * its own (`setGrantStatus`); the stage operator's departure of a person runs it inside the departure's transaction.
  */
 export const transitionOAuthGrant = Effect.fn('OAuthGrantRegistry.transitionGrant')(function* transitionGrant(
-  transaction: CoreTransaction,
+  transaction: Pick<CoreTransaction, 'select' | 'update'>,
   input: OAuthGrantStatusChange,
 ) {
   const [retainedRow] = yield* transaction.select().from(grants).where(eq(grants.grantId, input.grantId)).for('update');
@@ -235,13 +236,13 @@ const makeRegistry = (
   /**
    * Activates a draft in one transaction under a per-key advisory lock, so at most one grant per (user, company,
    * acting principal, client) is active: moves the draft to active, supersedes the other active grants of the same
-   * key, disables their bindings and creates the draft's `oauth_grant` binding. Returns None when the row is no
-   * longer a draft (another approval of the same draft won); the caller finishes the superseded grants' side effects.
+   * key, disables their bindings and creates the draft's `oauth_grant` binding. Returns None when the approving person
+   * is no longer signed in or the row is no longer a draft (another approval of the same draft won); the caller
+   * finishes the superseded grants' side effects.
    */
-  const approveDraftGrant = Effect.fn('OAuthGrantRegistry.approveDraftGrant')(function* approveDraftGrant(input: {
-    readonly actorPrincipalId: string;
-    readonly grant: OAuthGrantRecord;
-  }) {
+  const approveDraftGrant = Effect.fn('OAuthGrantRegistry.approveDraftGrant')(function* approveDraftGrant(
+    input: OAuthGrantApproval,
+  ) {
     const { grant } = input;
     if (!GRANT_ID_PATTERN.test(grant.grantId)) {
       return Option.none<OAuthGrantActivation>();
@@ -251,6 +252,9 @@ const makeRegistry = (
       .transaction(
         Effect.fn('OAuthGrantRegistry.approveTransaction')(function* approveInTransaction(transaction) {
           yield* transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
+          if (!(yield* input.stillSignedIn(transaction))) {
+            return Option.none<OAuthGrantActivation>();
+          }
           const [draftRow] = yield* transaction
             .select()
             .from(grants)

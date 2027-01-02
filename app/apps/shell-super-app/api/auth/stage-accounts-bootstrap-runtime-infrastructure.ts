@@ -28,7 +28,7 @@ import { Config, DateTime, Effect, Option, Redacted } from 'effect';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { staffPasswordLimits } from './staff-password-policy.ts';
 import { AuthDatabase } from './db/client.ts';
-import { endSessionsOf, ownCredential } from './db/credential-sessions.ts';
+import { endConnectedAppsOf, endSessionsOf, ownCredential } from './db/credential-sessions.ts';
 import { account, oauthAccessToken, oauthConsent, oauthRefreshToken, user } from './db/schema.ts';
 import type { AuthDatabaseExecutor } from './db/types.ts';
 import { setAuthWriteAttribution, withAuthWriteAttribution } from './db/write-attribution.ts';
@@ -77,6 +77,7 @@ const replaceStagePassword = Effect.fn('StageAccountsBootstrap.replacePassword')
 ) {
   yield* setAuthWriteAttribution(transaction, OPERATOR_ATTRIBUTION);
   yield* ownCredential(transaction, userId);
+  yield* endConnectedAppsOf(transaction, userId);
   const updated = yield* transaction
     .update(account)
     .set({ password: replacementHash, updatedAt })

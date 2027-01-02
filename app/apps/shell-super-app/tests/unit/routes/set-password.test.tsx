@@ -112,6 +112,9 @@ it.effect('offers two labeled password-manager fields, sets the password once an
       yield* Effect.promise(() => user.click(submit));
       const login = yield* Effect.promise(() => screen.findByRole('link'));
       expect(login.getAttribute('href')).toBe('/cs/login');
+      expect(document.body.textContent).toContain(
+        'Byli jste odhlášeni na všech zařízeních a připojené aplikace musíte připojit znovu.',
+      );
       expect(fields()).toEqual([]);
       yield* networkIdle;
     }).pipe(Effect.scoped);
