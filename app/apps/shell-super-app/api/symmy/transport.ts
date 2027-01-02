@@ -8,12 +8,14 @@ import {
   SYMMY_REST_PREFIX,
   SYMMY_ROUTES,
   symmyRefusedItems,
+  symmyCustomerOpenEffectsLimit,
 } from '@app/shared-contracts/symmy';
 import type { SymmyItemOutcome, SymmyPartRefusal, SymmyRouteKey } from '@app/shared-contracts/symmy';
 import {
   encodeSymmyCallerIntent,
   SYMMY_PRODUCT_UNIT_ITEMS,
   SYMMY_PUBLIC_ROWS_CONTRACT,
+  SYMMY_SMALL_CUSTOMERS_REQUEST,
   symmyAdmissionUnitKey,
   symmyAdmissionUnits,
   symmyCustomerPlanItems,
@@ -68,6 +70,7 @@ import {
   SymmySchemaError,
   symmyMethodNotAllowedProblem,
   symmyIdempotencyRequiredProblem,
+  symmyCustomersWaitProblem,
   symmyUnavailableProblem,
   SymmyInternalPlanPayloadSchema,
   SymmyInternalReadQuerySchema,
@@ -299,6 +302,7 @@ export interface SymmyIngressAdmission {
     readonly legalEntityId?: string;
   }) => Effect.Effect<SymmyOwnerAssertion, SymmyIngressProblem>;
   readonly acquireRouteAssertion?: (input: {
+    readonly bulkRequestKey?: string;
     readonly code?: string;
     readonly replayRequest?: typeof SymmyRouteContextRequestSchema.Encoded.replayRequest;
     readonly routeKey: Exclude<SymmyRouteKey, 'job'> | keyof typeof SYMMY_FIXTURE_ROUTES;
@@ -402,6 +406,10 @@ const noStore = HttpEffect.appendPreResponseHandler((_request, response) =>
 const apiKeyChallenge = HttpEffect.appendPreResponseHandler((_request, response) =>
   response.pipe(HttpServerResponse.setHeader('www-authenticate', 'ApiKey realm="ontos-gateway"'), Effect.succeed),
 );
+const retryAfter = (seconds: number) =>
+  HttpEffect.appendPreResponseHandler((_request, response) =>
+    response.pipe(HttpServerResponse.setHeader('retry-after', String(seconds)), Effect.succeed),
+  );
 const requireAuthentication = apiKeyChallenge.pipe(Effect.andThen(Effect.fail(authenticationRequired)));
 
 const respondNotFound = HttpServerResponse.schemaJson(SymmyRouteNotFoundProblemSchema)(symmyRouteNotFoundProblem, {
@@ -615,7 +623,7 @@ const handle = <Request extends SymmyIngressRequest, Result, DispatchProblem>(
     body: Option.Option<string>,
     /** The same text with the end of each product, for a products request alone. */
     products: Option.Option<EncodedProducts>,
-  ) => Effect.Effect<Result, DispatchProblem>,
+  ) => Effect.Effect<Result, DispatchProblem, HttpServerRequest.HttpServerRequest>,
 ) => {
   const validateResult = Schema.decodeUnknownEffect(Schema.toType(success));
   return Effect.fn('SymmyIngress.handle')(function* handleSymmyIngress(request: Request) {
@@ -1020,51 +1028,68 @@ export const symmyIntentDigests = (units: readonly FixtureSubmit[], products: Op
 type AcceptedUnits = ReadonlyMap<number, typeof SymmyFixtureJobIdSchema.Type>;
 interface SavedUnits {
   readonly accepted: AcceptedUnits;
+  /** Set when the request is new and the owner asks the caller to send it again after this many seconds. */
+  readonly retryAfterSeconds: Option.Option<number>;
   /** How many units the request saved under the caller's key was cut into. It says nothing of what was accepted. */
   readonly savedParts: Option.Option<number>;
 }
-const noSavedUnits: SavedUnits = { accepted: new Map(), savedParts: Option.none() };
+const noSavedUnits: SavedUnits = {
+  accepted: new Map(),
+  retryAfterSeconds: Option.none(),
+  savedParts: Option.none(),
+};
 /**
  * The jobs a repeated request already has, by unit, and the cut its key is saved in. The owner answers all of them in one read, so only the units still
  * missing go through an admission: each of those waits for the write lock of the company, also when it only replays.
  * A route that no longer reads for this caller names none, and every unit is then answered by its own admission.
  *
  * Memberships are not asked for: each takes its place in its customer's lineage in request order.
+ *
+ * A bulk customers request is asked for even when it is one unit: the owner also answers whether a new one is to wait.
  */
 const savedUnits = Effect.fn('SymmyIngress.savedUnits')(function* savedUnits(
   admission: SymmyIngressAdmission,
   units: EffectArray.NonEmptyReadonlyArray<FixtureSubmit>,
   products: Option.Option<EncodedProducts>,
+  bulkRequestKey?: string,
 ) {
   const [first] = units;
+  const part = 'requestPart' in first ? first.requestPart : undefined;
   if (
     admission.acquireRouteAssertion === undefined ||
     'code' in first ||
-    !('requestPart' in first) ||
-    first.requestPart === undefined
+    (part === undefined && bulkRequestKey === undefined)
   ) {
     return noSavedUnits;
   }
-  const { bodyDigest, requestKey } = first.requestPart;
-  const intentDigests = yield* symmyIntentDigests(units, products);
-  const context = yield* admission
-    .acquireRouteAssertion({ replayRequest: { bodyDigest, intentDigests, requestKey }, routeKey: first.route })
-    .pipe(
-      Effect.map(Option.some),
-      Effect.catchIf(
-        ({ status }) => status === 403,
-        () => Effect.succeedNone,
-      ),
-    );
+  const replay =
+    part === undefined
+      ? {}
+      : {
+          replayRequest: {
+            bodyDigest: part.bodyDigest,
+            intentDigests: yield* symmyIntentDigests(units, products),
+            requestKey: part.requestKey,
+          },
+        };
+  const bulk = bulkRequestKey === undefined ? {} : { bulkRequestKey };
+  const context = yield* admission.acquireRouteAssertion({ ...bulk, ...replay, routeKey: first.route }).pipe(
+    Effect.map(Option.some),
+    Effect.catchIf(
+      ({ status }) => status === 403,
+      () => Effect.succeedNone,
+    ),
+  );
   if (Option.isNone(context)) {
     return noSavedUnits;
   }
   if (context.value.compositionRevision !== admission.compositionRevision) {
     return yield* Effect.fail(symmyUnavailableProblem);
   }
-  const { acceptedParts, savedParts } = context.value.route;
+  const { acceptedParts, retryAfterSeconds, savedParts } = context.value.route;
   const saved: SavedUnits = {
     accepted: new Map((acceptedParts ?? []).map(({ index, jobId }) => [index, jobId])),
+    retryAfterSeconds: Option.fromUndefinedOr(retryAfterSeconds),
     savedParts: Option.fromUndefinedOr(savedParts),
   };
   return saved;
@@ -1331,6 +1356,15 @@ const savedLargerCut = Effect.fn('SymmyIngress.savedLargerCut')(function* savedL
   return larger.length === savedParts.value ? Option.some(larger) : Option.none();
 });
 
+/** The key of a customers request large enough to wait for earlier ones; none for a small one, another route or without pacing. */
+const bulkCustomersKey = Effect.fn('SymmyIngress.bulkCustomersKey')(function* bulkCustomersKey(request: FixtureSubmit) {
+  return 'customers' in request &&
+    request.customers.length > SYMMY_SMALL_CUSTOMERS_REQUEST &&
+    Option.isSome(yield* symmyCustomerOpenEffectsLimit)
+    ? request.idempotencyKey
+    : undefined;
+});
+
 /**
  * Admits a durable request, or goes on with it in the larger cut when its key is saved in that one. The owner is asked
  * first, and only for the cut to send: it still refuses each unit whose key it holds for another body or another cut,
@@ -1346,7 +1380,11 @@ const handleSubmit = handle(
     products: Option.Option<EncodedProducts>,
   ) {
     const units = yield* submitUnits(input.request, body);
-    const saved = yield* savedUnits(input.admission, units, products);
+    const saved = yield* savedUnits(input.admission, units, products, yield* bulkCustomersKey(input.request));
+    if (Option.isSome(saved.retryAfterSeconds)) {
+      yield* retryAfter(saved.retryAfterSeconds.value);
+      return yield* Effect.fail(symmyCustomersWaitProblem);
+    }
     const larger = yield* savedLargerCut(input.request, body, units.length, saved.savedParts);
     if (Option.isNone(larger)) {
       return yield* admitUnits(ingress, input, units, saved.accepted);

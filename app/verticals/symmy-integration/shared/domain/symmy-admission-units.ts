@@ -20,6 +20,9 @@ export const SYMMY_ADMISSION_UNIT_ITEMS = 128;
  */
 export const SYMMY_PRODUCT_UNIT_ITEMS = 1024;
 
+/** A customers request of at most this many customers is never held back by the open work of a bulk import. */
+export const SYMMY_SMALL_CUSTOMERS_REQUEST = 3;
+
 type SymmyAdmissionUnitCut = <Row>(
   rows: EffectArray.NonEmptyReadonlyArray<Row>,
   planItems: (row: Row) => number,

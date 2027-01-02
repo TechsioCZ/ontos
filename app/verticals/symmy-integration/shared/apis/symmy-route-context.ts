@@ -16,6 +16,8 @@ import {
 import { PriceSourceSystemSchema } from '@app/pricing-contracts/domain/price-source-provenance';
 
 export const SymmyRouteContextRequestSchema = Schema.Struct({
+  /** The caller's key of a bulk customers request: asks whether it is to wait until earlier customers are processed. */
+  bulkRequestKey: Schema.optionalKey(SymmyJobRequestPartSchema.fields.requestKey),
   code: Schema.optionalKey(Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(300))),
   replayIdempotencyKey: Schema.optionalKey(AdmitSymmyJobPayloadSchema.fields.idempotencyKey),
   /** Asks which parts of a cut request are admitted already, each named by the digest of its caller intent. */
@@ -61,6 +63,8 @@ export const SymmyRouteContextResponseSchema = Schema.Struct({
   resolvedCode: Schema.optionalKey(
     Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(300)),
   ),
+  /** Only for a `bulkRequestKey` that names no saved request: it is not to be admitted before this many seconds. */
+  retryAfterSeconds: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   routeId: SymmyLifecycleRouteIdSchema,
   routeRevision: SymmyRouteContextSchema.fields.routeRevision,
   selector: SymmyFixtureExecutionPlanSchema.fields.selector,
