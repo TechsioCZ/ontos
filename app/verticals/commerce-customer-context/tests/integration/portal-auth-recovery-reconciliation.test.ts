@@ -7,7 +7,6 @@ import { eq, inArray, sql } from 'drizzle-orm';
 
 import { makeCommercePortalAuthDatabase } from '../../src/portal-auth/persistence/portal-auth-database.ts';
 import type { CommercePortalAuthDatabase } from '../../src/portal-auth/persistence/portal-auth-database-service.ts';
-import { portalAuthAuditEvent } from '../../src/portal-auth/audit/audit-tables.ts';
 import { makeCommercePortalAuthRecoveryStore } from '../../src/portal-auth/persistence/portal-auth-recovery-store.ts';
 import {
   recoveryReconciliation,
@@ -21,6 +20,7 @@ import {
   CommercePortalAuthRecoveryStoreService,
   makeCommercePortalAuthRecoveryReconciliation,
 } from '../../api/portal-auth/provider/recovery/index.ts';
+import { removePortalAuthAuditRows } from '../support/portal-auth-audit-cleanup.spec.ts';
 import { acquireOutlivingCleanup } from '../../../../packages/core-runtime/tests/support/database.ts';
 
 const ORIGIN = 'https://portal.example.test';
@@ -371,9 +371,7 @@ it.live('proves a spent PostgreSQL password-reset token becomes terminal and is 
         Effect.gen(function* cleanup() {
           yield* database.executor.delete(recoveryResetLedger).where(eq(recoveryResetLedger.tokenDigest, tokenDigest));
           yield* database.executor.delete(recoveryReconciliation).where(eq(recoveryReconciliation.email, email));
-          yield* database.executor
-            .delete(portalAuthAuditEvent)
-            .where(eq(portalAuthAuditEvent.providerSubjectId, providerSubjectId));
+          yield* removePortalAuthAuditRows('provider_subject_id', providerSubjectId);
           yield* database.executor.delete(user).where(eq(user.id, providerSubjectId));
         }).pipe(Effect.orDie),
       );

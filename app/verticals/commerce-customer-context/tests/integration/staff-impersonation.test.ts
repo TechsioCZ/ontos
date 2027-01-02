@@ -33,6 +33,7 @@ import { StaffStanding } from '../../src/portal-auth/impersonation/staff-standin
 import { makeCommercePortalAuthDatabase } from '../../src/portal-auth/persistence/portal-auth-database.ts';
 import { makeCommercePortalAuthSessionStore } from '../../src/portal-auth/persistence/portal-auth-session-store.ts';
 import { session, user } from '../../src/portal-auth/persistence/portal-auth-tables.ts';
+import { removePortalAuthAuditRows } from '../support/portal-auth-audit-cleanup.spec.ts';
 
 /*
  * A staff member acting as a customer, over the real realm database, session provider and session routes: one code opens
@@ -89,7 +90,7 @@ const makeFixture = Effect.gen(function* makeFixture() {
   yield* Effect.addFinalizer(() =>
     Effect.all(
       [
-        executor.delete(portalAuthAuditEvent).where(eq(portalAuthAuditEvent.providerSubjectId, providerSubjectId)),
+        removePortalAuthAuditRows('provider_subject_id', providerSubjectId),
         executor.delete(staffImpersonation).where(eq(staffImpersonation.providerSubjectId, providerSubjectId)),
         executor.delete(user).where(eq(user.id, providerSubjectId)),
       ],

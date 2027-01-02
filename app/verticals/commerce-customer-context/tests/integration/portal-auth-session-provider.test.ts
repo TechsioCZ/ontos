@@ -23,7 +23,6 @@ import { randomUUID } from 'node:crypto';
 import { makeCommercePortalAuthDatabase } from '../../src/portal-auth/persistence/portal-auth-database.ts';
 import type { CommercePortalAuthDatabase } from '../../src/portal-auth/persistence/portal-auth-database-service.ts';
 import { rateLimit, session, user, verification } from '../../src/portal-auth/persistence/portal-auth-tables.ts';
-import { portalAuthAuditEvent } from '../../src/portal-auth/audit/audit-tables.ts';
 import { makeCommercePortalAuth } from '../../api/portal-auth/provider/auth.ts';
 import { CommercePortalAuthConfig } from '../../api/portal-auth/provider/config-service.ts';
 import { CommercePortalAuthRecoveryRateLimitService } from '../../api/portal-auth/rate-limit-service.ts';
@@ -39,6 +38,7 @@ import { commercePortalAuthPlatformCryptoLive } from '../../api/portal-auth/depl
 import { makeCommercePortalAuthSessionStore } from '../../src/portal-auth/persistence/portal-auth-session-store.ts';
 import { CommercePortalAuthSessionApi } from '../../shared/portal-auth/session-api.ts';
 import { CommercePortalAuthAudit, unauditedCommercePortalAuthRecorder } from '../../src/portal-auth/audit/audit.ts';
+import { removePortalAuthAuditRows } from '../support/portal-auth-audit-cleanup.spec.ts';
 import { acquireOutlivingCleanup } from '../../../../packages/core-runtime/tests/support/database.ts';
 
 const ORIGIN = 'http://localhost:3020';
@@ -299,7 +299,7 @@ const cleanupFixture = (fixture: ProviderFixture) =>
       // evidence row in the same transaction as the change, so the row is fixture state too.
       const subjects = yield* transaction.select({ id: user.id }).from(user).where(eq(user.email, fixture.email));
       for (const subject of subjects) {
-        yield* transaction.delete(portalAuthAuditEvent).where(eq(portalAuthAuditEvent.providerSubjectId, subject.id));
+        yield* removePortalAuthAuditRows('provider_subject_id', subject.id);
       }
       yield* transaction.delete(user).where(eq(user.email, fixture.email));
       yield* transaction.delete(verification).where(eq(verification.identifier, fixture.email));

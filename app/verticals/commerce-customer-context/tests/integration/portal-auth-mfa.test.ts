@@ -64,6 +64,7 @@ import { COMMERCE_PORTAL_AUTH_POLICY, parseCommercePortalAuthConfig } from '../.
 import type { CommercePortalAuthConfigValue } from '../../api/portal-auth/provider/config.ts';
 import { CommercePortalAuthMfaApi } from '../../shared/portal-auth/mfa-api.ts';
 import { unauditedCommercePortalAuthRecorder } from '../../src/portal-auth/audit/audit.ts';
+import { removePortalAuthAuditRows } from '../support/portal-auth-audit-cleanup.spec.ts';
 import { acquireOutlivingCleanup } from '../../../../packages/core-runtime/tests/support/database.ts';
 
 const ORIGIN = 'https://commerce.example.test';
@@ -832,9 +833,7 @@ const makeFreshnessFixture = Effect.fn('CommercePortalAuthMfaFreshnessIntegratio
       database.executor
         .transaction((transaction) =>
           Effect.gen(function* cleanupFreshnessFixture() {
-            yield* transaction
-              .delete(portalAuthAuditEvent)
-              .where(eq(portalAuthAuditEvent.providerSubjectId, providerSubjectId));
+            yield* removePortalAuthAuditRows('provider_subject_id', providerSubjectId);
             yield* transaction.delete(user).where(eq(user.id, providerSubjectId));
           }),
         )

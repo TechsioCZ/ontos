@@ -100,6 +100,7 @@ import {
 import { PgClient } from '@effect/sql-pg';
 import { Reactivity } from 'effect/reactivity';
 import { getTableName } from 'drizzle-orm';
+import { commercePortalAuthRuntimeTableGrants } from '../../scripts/bootstrap-portal-auth-runtime-role.mts';
 import { COMMERCE_PORTAL_AUTH_TABLES } from '../../src/portal-auth/persistence/portal-auth-tables.ts';
 import {
   EnrollmentAttemptIdSchema,
@@ -467,10 +468,8 @@ const grantOwnedPortalAuthTables = Effect.fn('RetainedConsentOwner.grantOwnedPor
     // Database-local privileges only. The creator does not own the cluster role; inspect it
     // above and never CREATE/ALTER it, its password, or any default/global privilege.
     yield* admin.unsafe(`grant usage on schema commerce_auth to ${quoteIdentifier(runtimeRole)}`);
-    for (const table of expected) {
-      yield* admin.unsafe(
-        `grant select, insert, update, delete on table commerce_auth.${quoteIdentifier(table)} to ${quoteIdentifier(runtimeRole)}`,
-      );
+    for (const statement of commercePortalAuthRuntimeTableGrants(runtimeRole)) {
+      yield* admin.unsafe(statement);
     }
     return yield* Effect.void;
   },

@@ -12,6 +12,7 @@ import type { CommercePortalAuthAuditEvent } from '../../src/portal-auth/audit/a
 import { parseCommercePortalAuthConfig } from '../../api/portal-auth/provider/config.ts';
 import { makeCommercePortalAuthStepUpChallengeStore } from '../../api/portal-auth/provider/step-up/index.ts';
 import type { CommercePortalAuthStepUpChallengeStore } from '../../api/portal-auth/provider/step-up/index.ts';
+import { removePortalAuthAuditRows } from '../support/portal-auth-audit-cleanup.spec.ts';
 import { acquireOutlivingCleanup } from '../../../../packages/core-runtime/tests/support/database.ts';
 
 const ORIGIN = 'https://portal.example.test';
@@ -39,9 +40,7 @@ const cleanupChallenge = (fixture: StepUpStoreFixture) =>
         .delete(stepUpChallengeAttempt)
         .where(eq(stepUpChallengeAttempt.challengeIdHash, fixture.challengeHash));
       yield* transaction.delete(stepUpChallenge).where(eq(stepUpChallenge.challengeIdHash, fixture.challengeHash));
-      yield* transaction
-        .delete(portalAuthAuditEvent)
-        .where(eq(portalAuthAuditEvent.providerSubjectId, fixture.providerSubjectId));
+      yield* removePortalAuthAuditRows('provider_subject_id', fixture.providerSubjectId);
     }),
   );
 

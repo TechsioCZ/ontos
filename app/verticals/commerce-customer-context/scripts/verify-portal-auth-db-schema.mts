@@ -9,6 +9,7 @@ import type {
   CommercePortalAuthDatabaseConnectionPair,
 } from './portal-auth-database-config.mts';
 import {
+  COMMERCE_PORTAL_AUTH_APPEND_ONLY_TABLES,
   COMMERCE_PORTAL_AUTH_SCHEMA_NAME,
   COMMERCE_PORTAL_AUTH_TABLES,
 } from '../src/portal-auth/persistence/portal-auth-tables.ts';
@@ -199,6 +200,9 @@ const verifyPrivileges = (client: PgClient.PgClient, runtimeUser: string, ownerU
     const expectedNames = new Set(
       expectedCommercePortalAuthTableNames.map((name) => name.slice(name.indexOf('.') + 1)),
     );
+    const appendOnly = new Set<string>(
+      COMMERCE_PORTAL_AUTH_APPEND_ONLY_TABLES.map((table) => getTableConfig(table).name),
+    );
     const wrongRows = result.filter(
       (row) =>
         !expectedNames.has(row.relation_name) ||
@@ -207,8 +211,8 @@ const verifyPrivileges = (client: PgClient.PgClient, runtimeUser: string, ownerU
         row.runtime_create !== false ||
         row.runtime_select !== true ||
         row.runtime_insert !== true ||
-        row.runtime_update !== true ||
-        row.runtime_delete !== true ||
+        row.runtime_update !== !appendOnly.has(row.relation_name) ||
+        row.runtime_delete !== !appendOnly.has(row.relation_name) ||
         row.runtime_truncate !== false ||
         row.runtime_references !== false ||
         row.runtime_trigger !== false ||

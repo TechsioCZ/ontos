@@ -408,3 +408,6 @@ export const COMMERCE_PORTAL_AUTH_TABLES = [
   communicationRequestOutbox,
   staffImpersonation,
 ] as const;
+
+/** The realm's trail: its runtime login adds and reads rows, and only the schema's owner may change or delete one. */
+export const COMMERCE_PORTAL_AUTH_APPEND_ONLY_TABLES = [portalAuthAuditEvent] as const;

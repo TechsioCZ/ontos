@@ -8,7 +8,10 @@ import { getTableName } from 'drizzle-orm';
 import type { CommercePortalAuthDatabaseConnectionPair } from './portal-auth-database-config.mts';
 
 import { loadCommercePortalAuthDatabaseConfig } from './portal-auth-database-config.mts';
-import { COMMERCE_PORTAL_AUTH_TABLES } from '../src/portal-auth/persistence/portal-auth-tables.ts';
+import {
+  COMMERCE_PORTAL_AUTH_APPEND_ONLY_TABLES,
+  COMMERCE_PORTAL_AUTH_TABLES,
+} from '../src/portal-auth/persistence/portal-auth-tables.ts';
 
 class PortalAuthRuntimeBootstrapError extends Schema.TaggedError<PortalAuthRuntimeBootstrapError>()(
   'PortalAuthRuntimeBootstrapError',
@@ -75,19 +78,28 @@ const validateGrantTarget = Effect.fn('CommercePortalAuthRuntime.validateGrantTa
   }
 });
 
+const appendOnlyTables: ReadonlySet<string> = new Set(COMMERCE_PORTAL_AUTH_APPEND_ONLY_TABLES.map(getTableName));
+
+/** The runtime login's table privileges. A trail is revoked first: an earlier release granted changing it as well. */
+export const commercePortalAuthRuntimeTableGrants = (runtimeUser: string): readonly string[] => {
+  const role = quoteIdentifier(runtimeUser);
+  return expectedTables.flatMap((name) => {
+    const table = `commerce_auth.${quoteIdentifier(name)}`;
+    return appendOnlyTables.has(name)
+      ? [`revoke all privileges on table ${table} from ${role}`, `grant select, insert on table ${table} to ${role}`]
+      : [`grant select, insert, update, delete on table ${table} to ${role}`];
+  });
+};
+
 const applyCanonicalRuntimeGrants = Effect.fn('CommercePortalAuthRuntime.applyGrants')(function* applyGrants(
   client: PgClient.PgClient,
   configuration: CommercePortalAuthDatabaseConnectionPair,
 ) {
   const role = quoteIdentifier(configuration.runtime.user);
-  const tables = expectedTables;
   yield* query(client, `grant connect on database ${quoteIdentifier(configuration.runtime.database)} to ${role}`);
   yield* query(client, `grant usage on schema commerce_auth to ${role}`);
-  for (const table of tables) {
-    yield* query(
-      client,
-      `grant select, insert, update, delete on table commerce_auth.${quoteIdentifier(table)} to ${role}`,
-    );
+  for (const statement of commercePortalAuthRuntimeTableGrants(configuration.runtime.user)) {
+    yield* query(client, statement);
   }
 });
 

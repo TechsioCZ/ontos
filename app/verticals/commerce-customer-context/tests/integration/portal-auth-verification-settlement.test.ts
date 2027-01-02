@@ -55,6 +55,7 @@ import {
 } from '../../src/portal-auth/persistence/portal-auth-tables.ts';
 import { COMMERCE_PORTAL_AUTH_INTERNAL_BASE_PATH } from '../../shared/deployment-paths.ts';
 import { CommercePortalAuthRecoveryApi } from '../../shared/portal-auth/recovery-api.ts';
+import { removePortalAuthAuditRows } from '../support/portal-auth-audit-cleanup.spec.ts';
 import { verificationSettlementTransport } from '../support/portal-auth-verification-settlement-transport.ts';
 import type { VerificationSettlementFault } from '../support/portal-auth-verification-settlement-transport.ts';
 
@@ -144,7 +145,7 @@ const makeFixture = Effect.fn('VerificationSettlementIntegration.makeFixture')(f
           yield* transaction
             .delete(recoveryReconciliation)
             .where(eq(recoveryReconciliation.providerSubjectId, subject.id));
-          yield* transaction.delete(portalAuthAuditEvent).where(eq(portalAuthAuditEvent.providerSubjectId, subject.id));
+          yield* removePortalAuthAuditRows('provider_subject_id', subject.id);
           yield* transaction.delete(user).where(eq(user.email, email));
         }),
       )

@@ -1,5 +1,5 @@
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
-import { Effect, Layer, Option, Result, Schema } from 'effect';
+import { Cause, Effect, Layer, Option, Result, Schema } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 
 import {
@@ -274,6 +274,32 @@ it.layer(ActAsCustomerWorldLive.pipe(Layer.provideMerge(nodeLayer)), {
       const short = yield* Effect.result(tenant.start({ reason: 'x' }, tenant.signedIn));
       expect(Result.isFailure(short)).toBe(true);
     }),
+  );
+
+  suite.effect(
+    '7: the login the realm runs as adds to the trail and reads it, and can change or remove nothing of it',
+    () =>
+      Effect.gen(function* appendOnly() {
+        const tenant = yield* openSession;
+        const { runtime } = yield* ActAsCustomerWorld;
+        const before = yield* tenant.audit;
+        expect(before.length).toBeGreaterThan(0);
+        const trail = 'commerce_auth.portal_auth_audit_event';
+        expect(yield* runtime.unsafe(`select 1 from ${trail} where tenant_id = '${tenant.tenantId}'`)).toHaveLength(
+          before.length,
+        );
+        for (const statement of [
+          `update ${trail} set reason = 'jiný' where tenant_id = '${tenant.tenantId}'`,
+          `update ${trail} set acting_staff_principal_id = null`,
+          `delete from ${trail} where tenant_id = '${tenant.tenantId}'`,
+          `truncate ${trail}`,
+        ]) {
+          const refused = yield* Effect.result(runtime.unsafe(statement));
+          assert(Result.isFailure(refused));
+          expect(Cause.pretty(Cause.fail(refused.failure))).toContain('permission denied');
+        }
+        expect(yield* tenant.audit).toEqual(before);
+      }),
   );
 
   suite.effect('7: the record of a change in Core and the one of the realm join to exactly one pair', () =>

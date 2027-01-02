@@ -96,6 +96,7 @@ export const grantCustomerRuntimePrivileges = Effect.fn(function* grantRuntimePr
   const sql = sqlOf(accessCase);
   yield* sql('grant usage on schema commerce_auth to ontos_runtime');
   yield* sql('grant select, insert, update, delete on all tables in schema commerce_auth to ontos_runtime');
+  yield* sql('revoke update, delete on commerce_auth.portal_auth_audit_event from ontos_runtime');
   yield* sql('grant usage on schema trust to ontos_runtime');
   for (const { executableBy, signature } of SHELL_DATABASE_IDENTITY_ENROLLMENT.trustRoutines) {
     if (executableBy.includes(SHARED_RUNTIME_IDENTITY.role)) {

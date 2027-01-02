@@ -51,6 +51,7 @@ import {
   COMMERCE_PORTAL_AUTH_PUBLIC_BASE_PATH,
 } from '../../shared/deployment-paths.ts';
 import { unauditedCommercePortalAuthRecorder } from '../../src/portal-auth/audit/audit.ts';
+import { removePortalAuthAuditRows } from '../support/portal-auth-audit-cleanup.spec.ts';
 import { acquireOutlivingCleanup } from '../../../../packages/core-runtime/tests/support/database.ts';
 
 const ORIGIN = 'https://portal.example.test';
@@ -522,10 +523,7 @@ it.live(
           .hash(Redacted.value(fixture.verificationToken))
           .pipe(Effect.map(bytesToHex));
         yield* Effect.addFinalizer(() =>
-          fixture.database.executor
-            .delete(portalAuthAuditEvent)
-            .where(eq(portalAuthAuditEvent.providerSubjectId, fixture.userId))
-            .pipe(Effect.orDie),
+          removePortalAuthAuditRows('provider_subject_id', fixture.userId).pipe(Effect.orDie),
         );
 
         const outcome = yield* fixture.recovery.verifyEmail({ token: fixture.verificationToken });
@@ -929,9 +927,7 @@ const makeDispatchFixture = Effect.fn('CommercePortalAuthRecoveryIntegration.mak
         yield* fixture.database.executor
           .delete(recoveryReconciliation)
           .where(eq(recoveryReconciliation.email, fixture.email));
-        yield* fixture.database.executor
-          .delete(portalAuthAuditEvent)
-          .where(eq(portalAuthAuditEvent.providerSubjectId, fixture.userId));
+        yield* removePortalAuthAuditRows('provider_subject_id', fixture.userId);
       }).pipe(Effect.orDie),
     );
     return { fixture, resetToken, store, tokenDigest };

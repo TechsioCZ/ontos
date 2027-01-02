@@ -107,6 +107,7 @@ import {
 } from '../../api/portal-auth/session/lifecycle.ts';
 import { makeCommercePortalAuthSessionProvider } from '../../api/portal-auth/session/provider.ts';
 import { StaffServingShop } from '../../api/portal-auth/session/staff-serving-shop-service.ts';
+import { commercePortalAuthRuntimeTableGrants } from '../../scripts/bootstrap-portal-auth-runtime-role.mts';
 import { StartCustomerImpersonationPayloadSchema } from '../../shared/actions/start-customer-impersonation.ts';
 import { CommercePortalAuthSessionApi } from '../../shared/portal-auth/session-api.ts';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
@@ -194,7 +195,9 @@ const throwawayDatabase = Effect.gen(function* throwawayDatabase() {
   // The realm reads and writes its own schema. Of the staff sign-ins it may run the one published routine, no table.
   for (const statement of [
     'grant usage on schema commerce_auth, auth to ontos_runtime',
+    // What an earlier release left: the realm's own grants must take the change of its trail back.
     'grant select, insert, update, delete on all tables in schema commerce_auth to ontos_runtime',
+    ...commercePortalAuthRuntimeTableGrants('ontos_runtime'),
   ]) {
     yield* admin.unsafe(statement);
   }
@@ -781,7 +784,9 @@ const makeWorld = Effect.gen(function* makeWorld() {
       verify,
     };
   });
-  return { makeTenant, store };
+  /** The very login the realm runs as. */
+  const runtime = yield* makeTestPgClient(urls.runtime, { maxConnections: 1 });
+  return { makeTenant, runtime, store };
 });
 
 export class ActAsCustomerWorld extends Context.Service<ActAsCustomerWorld, Effect.Success<typeof makeWorld>>()(

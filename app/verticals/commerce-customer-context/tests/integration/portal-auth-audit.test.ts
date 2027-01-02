@@ -20,6 +20,7 @@ import {
 import type { CommercePortalAuthAuditRecorder } from '../../src/portal-auth/audit/audit.ts';
 import type { CommercePortalAuthAuditEvent } from '../../src/portal-auth/audit/audit-contracts.ts';
 import { parseCommercePortalAuthConfig } from '../../api/portal-auth/provider/config.ts';
+import { removePortalAuthAuditRows } from '../support/portal-auth-audit-cleanup.spec.ts';
 import { acquireOutlivingCleanup } from '../../../../packages/core-runtime/tests/support/database.ts';
 
 const ORIGIN = 'https://portal.example.test';
@@ -39,15 +40,8 @@ interface AuditFixture {
 }
 
 const cleanupAuditRows = (fixture: AuditFixture) =>
-  fixture.database.executor.transaction((transaction) =>
-    Effect.gen(function* cleanupAuditRowsEffect() {
-      yield* transaction
-        .delete(portalAuthAuditEvent)
-        .where(eq(portalAuthAuditEvent.subjectDigest, fixture.subjectDigest));
-      yield* transaction
-        .delete(portalAuthAuditEvent)
-        .where(eq(portalAuthAuditEvent.providerSubjectId, fixture.providerSubjectId));
-    }),
+  removePortalAuthAuditRows('subject_digest', fixture.subjectDigest).pipe(
+    Effect.andThen(removePortalAuthAuditRows('provider_subject_id', fixture.providerSubjectId)),
   );
 
 const makeFixture = Effect.fn('CommercePortalAuthAuditIntegration.makeFixture')(function* makeFixtureEffect(
@@ -206,9 +200,7 @@ const makeSessionAuditFixture = Effect.fn('CommercePortalAuthAuditIntegration.ma
       database.executor
         .transaction((transaction) =>
           Effect.gen(function* cleanupSessionAuditFixture() {
-            yield* transaction
-              .delete(portalAuthAuditEvent)
-              .where(eq(portalAuthAuditEvent.providerSubjectId, providerSubjectId));
+            yield* removePortalAuthAuditRows('provider_subject_id', providerSubjectId);
             yield* transaction.delete(user).where(eq(user.id, providerSubjectId));
           }),
         )
