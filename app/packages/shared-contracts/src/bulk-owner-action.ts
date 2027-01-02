@@ -44,24 +44,52 @@ export type BulkOwnerActionAnswer<Result, Refusal> =
   | { readonly itemKey: BulkOwnerActionItemKey; readonly outcome: 'REFUSED'; readonly refusal: Refusal }
   | { readonly itemKey: BulkOwnerActionItemKey; readonly outcome: 'UNAVAILABLE' };
 
+/** A record a completed item read or wrote, named so that the one audit record of the call finds it. */
+const BulkOwnerActionAuditRecordSchema = Schema.Struct({
+  itemKey: BulkOwnerActionItemKeySchema,
+  resourceId: Schema.String.pipe(Schema.brand('BulkOwnerActionResourceId')),
+  resourceType: Schema.String,
+});
+type BulkOwnerActionAuditRef = Pick<typeof BulkOwnerActionAuditRecordSchema.Encoded, 'resourceId' | 'resourceType'>;
+
 /** What the audit record of a bulk Action states of its items. */
 export const BulkOwnerActionAuditEvidenceSchema = Schema.Struct({
   completed: Schema.Finite,
   itemCount: Schema.Finite,
   /** The hash of every completed item's own audit evidence under its key; the owner rows hold the evidence itself. */
   itemEvidenceHash: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+  /** Every record the completed items acted on; the domain events of the call say which of them changed. */
+  records: BulkOwnerActionAuditRecordSchema.pipe(Schema.Array, Schema.optionalKey),
   refused: Schema.Finite,
   unavailable: Schema.Finite,
 });
 
-/** The audit evidence of a bulk Action: how its items ended, and the hash of what the completed ones recorded. */
-export const bulkOwnerActionAuditEvidence = (
-  answers: readonly { readonly itemKey: string; readonly outcome: string }[],
+/**
+ * The audit evidence of a bulk Action: how its items ended, the hash of what the completed ones recorded and, when the
+ * owner names them, the records each completed item acted on; `recordsOf` names none for an item that ended otherwise.
+ */
+export const bulkOwnerActionAuditEvidence = <Answer extends { readonly itemKey: string; readonly outcome: string }>(
+  answers: readonly Answer[],
   itemEvidenceHash: string,
-): typeof BulkOwnerActionAuditEvidenceSchema.Type => ({
-  completed: answers.filter(({ outcome }) => outcome === 'COMPLETED').length,
-  itemCount: answers.length,
-  itemEvidenceHash,
-  refused: answers.filter(({ outcome }) => outcome === 'REFUSED').length,
-  unavailable: answers.filter(({ outcome }) => outcome === 'UNAVAILABLE').length,
-});
+  recordsOf?: (answer: Answer) => readonly BulkOwnerActionAuditRef[],
+): typeof BulkOwnerActionAuditEvidenceSchema.Encoded => {
+  const evidence = {
+    completed: answers.filter(({ outcome }) => outcome === 'COMPLETED').length,
+    itemCount: answers.length,
+    itemEvidenceHash,
+    refused: answers.filter(({ outcome }) => outcome === 'REFUSED').length,
+    unavailable: answers.filter(({ outcome }) => outcome === 'UNAVAILABLE').length,
+  };
+  return recordsOf === undefined
+    ? evidence
+    : {
+        ...evidence,
+        records: answers.flatMap((answer) =>
+          recordsOf(answer).map(({ resourceId, resourceType }) => ({
+            itemKey: answer.itemKey,
+            resourceId,
+            resourceType,
+          })),
+        ),
+      };
+};

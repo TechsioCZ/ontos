@@ -88,7 +88,11 @@ const handleCreatePartiesBulk = Effect.fn('CreatePartiesBulkAction.handle')(func
       ),
   );
   yield* context.recordAuditEvidence(
-    bulkOwnerActionAuditEvidence(answers, bulkOwnerActionItemEvidenceHash(answers, evidence)),
+    bulkOwnerActionAuditEvidence(answers, bulkOwnerActionItemEvidenceHash(answers, evidence), (item) =>
+      item.outcome === 'COMPLETED'
+        ? [item.result.outcome === 'AMBIGUOUS' ? item.result.caseRef : item.result.partyRef]
+        : [],
+    ),
   );
   return { items: answers };
 });

@@ -108,7 +108,9 @@ const handleOnboardCounterpartyCustomersBulk = Effect.fn('OnboardCounterpartyCus
         }),
     );
     yield* context.recordAuditEvidence(
-      bulkOwnerActionAuditEvidence(answers, bulkOwnerActionItemEvidenceHash(answers, evidence)),
+      bulkOwnerActionAuditEvidence(answers, bulkOwnerActionItemEvidenceHash(answers, evidence), (item) =>
+        item.outcome === 'COMPLETED' ? [item.result.partyRef, item.result.counterpartyRef] : [],
+      ),
     );
     return { items: answers };
   },

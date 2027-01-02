@@ -81,9 +81,11 @@ const handleUpdatePartiesBulk = Effect.fn('UpdatePartiesBulkAction.handle')(func
     { actionInvocationId: context.actionInvocationId, items, refusals: UpdatePartyRefusalSchema },
     ({ actionInvocationId, payload }) => handleUpdateParty(payload, { ...context, actionInvocationId }),
   );
-  // The single command records no evidence of its own; the hash states which items completed.
+  // The single command records no evidence of its own; the record names every Party it touched.
   yield* context.recordAuditEvidence(
-    bulkOwnerActionAuditEvidence(answers, bulkOwnerActionItemEvidenceHash(answers, new Map())),
+    bulkOwnerActionAuditEvidence(answers, bulkOwnerActionItemEvidenceHash(answers, new Map()), (item) =>
+      item.outcome === 'COMPLETED' ? [item.result.partyRef] : [],
+    ),
   );
   return { items: answers };
 });

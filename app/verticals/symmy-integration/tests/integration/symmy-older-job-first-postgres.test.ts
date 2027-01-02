@@ -35,6 +35,9 @@ import {
 import type { SymmyEffectAdapter } from '../../src/services/symmy-job-worker.service.ts';
 import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
+/** What Core writes on the attempt of a job that only waited. */
+const deferred = 'Outbox Worker deferred until its durable due time';
+const failed = 'The Outbox Worker handler returned a declared failure';
 const fixtureId = 'internal-older-job-first';
 const operation = {
   entrypointKey: 'integration.symmy.fixture-effect',
@@ -86,6 +89,21 @@ const makeFixture = Effect.fn('OlderJobFirstFixture.make')(function* makeFixture
       .pipe(
         Effect.andThen(admin.delete(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))),
         Effect.andThen(admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId))),
+        Effect.andThen(
+          admin.transaction((transaction) =>
+            Effect.gen(function* removeDeliveries() {
+              yield* transaction.execute(sql`set local session_replication_role = replica`);
+              yield* transaction.execute(sql`with messages as (
+                  delete from core.outbox_messages where tenant_id = ${tenantId}::uuid returning outbox_message_id
+                ), deliveries as (
+                  delete from core.outbox_deliveries where outbox_message_id in (select outbox_message_id from messages)
+                  returning outbox_delivery_id
+                )
+                delete from core.outbox_attempts where outbox_delivery_id in (select outbox_delivery_id from deliveries)`);
+              yield* transaction.execute(sql`delete from core.domain_events where tenant_id = ${tenantId}::uuid`);
+            }),
+          ),
+        ),
         Effect.orDie,
       ),
   );
@@ -125,6 +143,32 @@ const makeFixture = Effect.fn('OlderJobFirstFixture.make')(function* makeFixture
           Effect.flatMap((store) => store.admit({ fixtureId, idempotencyKey, routeKey })),
           Effect.map(({ jobId }) => jobId),
         ),
+      ),
+    /** The delivery of a job with its attempts, each so many hours old. Only the rows the guard reads are written. */
+    delivered: (jobId: string, status: string, attempts: readonly (readonly [hoursAgo: number, error: string])[]) =>
+      admin.transaction((transaction) =>
+        Effect.gen(function* delivered() {
+          const [eventId, messageId, deliveryId] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+          yield* transaction.execute(sql`set local session_replication_role = replica`);
+          yield* transaction.execute(sql`insert into core.domain_events (domain_event_id, tenant_id, action_invocation_id,
+              producer_module_key, event_type, subject_module_key, subject_resource_type, subject_resource_id)
+            values (${eventId}::uuid, ${tenantId}::uuid, ${crypto.randomUUID()}::uuid, 'integration.symmy',
+              'integration.symmy.job-admitted.v1', 'integration.symmy', 'integration.symmy.import-job', ${jobId})`);
+          yield* transaction.execute(sql`insert into core.outbox_messages (outbox_message_id, tenant_id, domain_event_id,
+              producer_module_key, topic, matched_at)
+            values (${messageId}::uuid, ${tenantId}::uuid, ${eventId}::uuid, 'integration.symmy',
+              'integration.symmy.job-admitted.v1', now())`);
+          yield* transaction.execute(sql`insert into core.outbox_deliveries (outbox_delivery_id, outbox_message_id,
+              worker_key, consumer_module_key, status)
+            values (${deliveryId}::uuid, ${messageId}::uuid, 'integration.symmy.execute-symmy-job',
+              'integration.symmy', ${status})`);
+          for (const [hoursAgo, error] of attempts) {
+            yield* transaction.execute(sql`insert into core.outbox_attempts (outbox_delivery_id, started_at, finished_at,
+                error_message)
+              select ${deliveryId}::uuid, at, at, ${error}
+              from (select now() - ${hoursAgo}::int * interval '1 hour' as at) attempt`);
+          }
+        }),
       ),
     principalId,
     run,
@@ -344,7 +388,94 @@ it.layer(NodeServices.layer)((suite) => {
         effect = jsonb_set(effect, '{ref,operation}', ${JSON.stringify(membership)}::jsonb) where job_id = ${second}::uuid`);
       expect(yield* waits(first)).toBe(false);
 
+      // Nor does the open membership of an older job that also wrote the customer: only a newer order could settle it.
+      yield* admin.execute(sql`update symmy_integration.job_effects set effect = jsonb_set(effect, '{ref,operation}',
+        ${JSON.stringify(operation)}::jsonb) where job_id = ${second}::uuid and effect #>> '{ref,occurrence,record,sourceRecordId}' = 'customer-1'`);
+      expect(yield* waits(first)).toBe(true);
+      yield* settle(second, 'customer-1');
+      expect(yield* waits(first)).toBe(false);
+
       expect(yield* waits(crypto.randomUUID())).toBe(false);
+    }).pipe(
+      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+      withStandInDatabaseClock,
+      Effect.scoped,
+    ),
+  );
+
+  suite.effect('lets a job that keeps failing hold the newer ones for six hours, and a released one not at all', () =>
+    Effect.gen(function* boundedHold() {
+      const cases = [
+        { attempts: [], holds: true, status: 'pending' },
+        // Waiting is no failure, however long it lasts.
+        {
+          attempts: [
+            [30, deferred],
+            [29, deferred],
+          ],
+          holds: true,
+          status: 'pending',
+        },
+        {
+          attempts: [
+            [5, failed],
+            [1, failed],
+          ],
+          holds: true,
+          status: 'pending',
+        },
+        {
+          attempts: [
+            [7, failed],
+            [1, failed],
+          ],
+          holds: false,
+          status: 'pending',
+        },
+        // A long queue has not reached the second attempt yet, so the first failure says little.
+        {
+          attempts: [
+            [7, failed],
+            [1, deferred],
+          ],
+          holds: true,
+          status: 'pending',
+        },
+        { attempts: [[25, failed]], holds: false, status: 'pending' },
+        {
+          attempts: [
+            [7, failed],
+            [6, failed],
+          ],
+          holds: false,
+          status: 'dead',
+        },
+        { attempts: [[1, failed]], holds: false, status: 'released' },
+      ] as const;
+      for (const { attempts, holds, status } of cases) {
+        yield* Effect.gen(function* oneCase() {
+          const { admin, admit, delivered, waits } = yield* makeFixture();
+          const older = yield* admit('productsBatch', 'older');
+          const newer = yield* admit('customersBatch', 'newer');
+          yield* delivered(older, status, attempts);
+          yield* admin.update(symmyJobEffects).set({ state: 'indeterminate' }).where(eq(symmyJobEffects.jobId, older));
+          expect({ holds: yield* waits(newer), of: attempts, status }).toEqual({ holds, of: attempts, status });
+        }).pipe(Effect.scoped);
+      }
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
+  );
+
+  suite.effect('lets a price or a product run beside an older customer job, even under the same record id', () =>
+    Effect.gen(function* otherKinds() {
+      const { admin, admit, waits } = yield* makeFixture();
+      yield* admit('productsBatch', 'older');
+      const newer = yield* admit('customersBatch', 'newer');
+      expect(yield* waits(newer)).toBe(true);
+      for (const kind of ['PRICE', 'PRODUCT', 'STOCK', 'VARIANT']) {
+        yield* admin.execute(sql`update symmy_integration.job_effects set effect = jsonb_set(effect,
+          '{ref,occurrence,record,entityKind}', to_jsonb(${kind}::text)) where job_id = ${newer}::uuid`);
+        expect({ kind, waits: yield* waits(newer) }).toEqual({ kind, waits: false });
+      }
     }).pipe(
       Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
       withStandInDatabaseClock,

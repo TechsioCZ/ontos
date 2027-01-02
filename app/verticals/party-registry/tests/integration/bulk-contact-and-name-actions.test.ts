@@ -104,8 +104,22 @@ const makeSuite = Effect.gen(function* makeSuite() {
     assert.isOk(row);
     return row;
   });
+  /** What the audit trail says of the call sent under one key. */
+  const auditOf = (key: string) =>
+    admin<{
+      readonly actor: string;
+      readonly changed: readonly string[];
+      readonly dated: boolean;
+      readonly records: readonly Readonly<Record<string, string>>[];
+    }>`select a.principal_id::text as actor, a.occurred_at is not null as dated, a.evidence_json->'records' as records,
+        (select array_agg(e.subject_resource_id) from core.domain_events e
+          where e.tenant_id = a.tenant_id and e.action_invocation_id = a.action_invocation_id) as changed
+      from core.audit_events a join core.action_invocations i
+        on i.tenant_id = a.tenant_id and i.action_invocation_id = a.action_invocation_id
+      where a.tenant_id = ${tenantId}::uuid and a.event_type = 'action.executed' and i.idempotency_key = ${key}`;
   return {
     ...fixture,
+    auditOf,
     addBulk: (payload: ContactsPayload, key: string) =>
       runtime
         .runAction({
@@ -141,7 +155,7 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
   (suite) => {
     suite.effect('contacts of several companies take one tenant turn and ask Privacy before it', () =>
       Effect.gen(function* contactsInOneTurn() {
-        const { addBulk, addOne, parties, questions, written } = yield* makeSuite;
+        const { addBulk, addOne, auditOf, parties, principal, questions, written } = yield* makeSuite;
         const [company, other] = parties;
         const before = yield* written;
         const single = yield* questions(addOne(contact(company, 'single')));
@@ -167,6 +181,22 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
           invocations: afterOne.invocations + 1,
           receipts: afterOne.receipts + 3,
         });
+
+        // The one audit record of the call names every company and contact, who changed them and when.
+        const contactRefs = bulk.value.items.flatMap((item) =>
+          item.outcome === 'COMPLETED' ? [item.result.contactPointRef.resourceId] : [],
+        );
+        const [audit, ...others] = yield* auditOf('contacts');
+        expect(others).toEqual([]);
+        expect(audit).toMatchObject({ actor: principal.principalId, dated: true });
+        expect(audit?.records).toEqual(
+          items.flatMap(({ itemKey, payload }, index) => [
+            { itemKey, resourceId: payload.partyRef.resourceId, resourceType: 'party.registry.party' },
+            { itemKey, resourceId: contactRefs[index], resourceType: 'party.registry.party-contact-point' },
+          ]),
+        );
+        // And each changed contact has an event of its own that leads to this call.
+        expect(audit?.changed.toSorted()).toEqual(contactRefs.toSorted());
 
         // The reply was lost: the same request answers what was committed and writes nothing.
         expect(yield* addBulk({ items }, 'contacts')).toEqual(bulk.value);
@@ -201,7 +231,7 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
 
     suite.effect('a name is written only on the revision it was read at, and each name ends alone', () =>
       Effect.gen(function* names() {
-        const { admin, parties, questions, rename, tenantId, written } = yield* makeSuite;
+        const { admin, auditOf, parties, questions, rename, tenantId, written } = yield* makeSuite;
         // What the worker reads of each company right before it sends the names.
         const database = yield* make({ relations: partyRelations }).pipe(
           Effect.provideService(PgClient.PgClient, admin),
@@ -243,6 +273,13 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
             .flatMap((item) => (item.outcome === 'REFUSED' ? [item.refusal] : []))
             .map((refusal) => Predicate.isTagged(refusal, 'PartyLifecycleConflict')),
         ).toEqual([true]);
+        // The refused name touched nothing, so only the renamed company is named.
+        expect(yield* auditOf('names')).toMatchObject([
+          {
+            changed: [parties[0].resourceId],
+            records: [{ itemKey: 'name-0', resourceId: parties[0].resourceId, resourceType: 'party.registry.party' }],
+          },
+        ]);
         const after = yield* written;
         expect(after.names).toEqual(['Company 0 renamed', 'Company 1']);
         expect(yield* rename({ items }, 'names')).toEqual(renamed.value);
