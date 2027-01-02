@@ -206,7 +206,7 @@ const profileRef = {
 } as const;
 
 it.live(
-  'prices the ordinary shop page for the company of the session, and nothing while that company is unusable',
+  'prices the ordinary shop page for the company of the session, and as retail while that company is unusable',
   () =>
     Effect.gen(function* companyPrices() {
       const { asked, read } = yield* makeRead();
@@ -231,9 +231,14 @@ it.live(
         },
         marketId: 'cz',
       });
-      expect(yield* read(discountOf(0), Option.none(), { state: 'UNUSABLE' }).pipe(Effect.flip)).toMatchObject({
-        code: 'read_handler_unavailable',
+      expect(yield* read(discountOf(0), Option.none(), { state: 'UNUSABLE' })).toMatchObject({ prices: priced.prices });
+      expect(
+        yield* Effect.promise(() => asked[1]?.json() ?? Promise.reject(new Error('Pricing was not asked'))),
+      ).toMatchObject({
+        customer: {
+          authorizationSubject: { kind: 'RETAIL' },
+          profile: { kind: 'RETAIL', resourceId: scope.authority.profileId },
+        },
       });
-      expect(asked).toHaveLength(1);
     }),
 );

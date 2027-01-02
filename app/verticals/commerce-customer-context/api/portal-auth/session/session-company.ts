@@ -47,7 +47,7 @@ type Subjects = PortalCounterpartySubjectsResponse;
 type Counterparty = Extract<Subjects, { readonly counterparties: readonly unknown[] }>['counterparties'][number];
 type Company = Extract<StorefrontCompanyResponse, { readonly _tag: 'STOREFRONT_COMPANY' }>;
 
-/** The company an account acts for: none (a retail customer), exactly one, or one nobody may be priced for now. */
+/** The company an account acts for: none (a retail customer), exactly one, or none usable now (it buys for itself). */
 export type SessionCompany =
   | { readonly state: 'NONE' }
   | { readonly state: 'UNUSABLE' }

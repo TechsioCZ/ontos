@@ -118,7 +118,7 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
       </html>
     );
   }
-  // An unusable company gets the retail shop; Commerce withholds its prices (customer-prices.ts).
+  // An unusable company gets the retail shop; Commerce prices its buyer by their own retail profile.
   const buyer = company === "unavailable" ? null : company;
   const market = {
     ...toClientMarket(resolution),
