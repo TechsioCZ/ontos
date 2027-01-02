@@ -118,6 +118,8 @@ export interface SymmyVariantFigures {
   readonly orderMultiple?: string | null;
   /** The ERP's pieces per pack (decimal text), or null when it states none; absent when it stated nothing. */
   readonly packageQuantity?: string | null;
+  /** Pricing proved that the Variant has no price under the company's price key and never had one. */
+  readonly priceMissing?: true;
   readonly priceNetMinor?: number | null;
   /** Pricing proved that the Variant had a price under the company's price key, and has none now. */
   readonly priceRemoved?: true;
@@ -380,12 +382,17 @@ const salesTermsFieldsOf = ({
 };
 
 type PriceFields = {
-  -readonly [Field in 'priceNetMinor' | 'priceRemoved' | 'priceSource']?: UpsertCommand['variants'][number][Field];
+  -readonly [
+    Field in 'priceMissing' | 'priceNetMinor' | 'priceRemoved' | 'priceSource'
+  ]?: UpsertCommand['variants'][number][Field];
 };
 
 /** The price of one Variant as the command carries it: an exact one, null when the shop cannot hold it, or removed. */
-const priceFieldsOf = ({ priceNetMinor, priceRemoved, priceSource, priceTiers }: SymmyVariantFigures) => {
+const priceFieldsOf = ({ priceMissing, priceNetMinor, priceRemoved, priceSource, priceTiers }: SymmyVariantFigures) => {
   const fields: PriceFields = {};
+  if (priceMissing !== undefined) {
+    fields.priceMissing = priceMissing;
+  }
   const exact = hasImpreciseTier(priceTiers) ? null : priceNetMinor;
   if (exact !== undefined) {
     fields.priceNetMinor = exact;
@@ -403,6 +410,7 @@ const priceFieldsOf = ({ priceNetMinor, priceRemoved, priceSource, priceTiers }:
  * The UpsertSourceProduct command of one Catalog product, or undefined when it has no source-correlated Variant
  * or a known Inventory balance cannot be represented by Merchandise.
  * A Variant without a known price sends none: the upsert keeps the stored price (and a never-priced row unpublished).
+ * One Pricing proved to have no price says so, and the AKROS shop hides it until it has one.
  * A Variant whose price the shop cannot hold exactly sends null: the upsert keeps the last good one. The product goes
  * off sale when Pricing ended the very price the row stores.
  */
@@ -668,7 +676,7 @@ export const symmyNetPricesOf = (
 /**
  * What Pricing says of the no-group price of each Variant of one page, by Catalog Variant id. A Variant is removed only
  * when Pricing proved that this very price key had a price that ended: one without any price under the key, because it
- * never had one or because the company's key changed, states nothing and is reported as unpriced. `unproven` holds those
+ * never had one or because the company's key changed, is missing and reported as unpriced. `unproven` holds those
  * Pricing could not answer for: their price is read again.
  */
 const readPricePage = Effect.fn('SymmyMerchandiseCopy.pricePage')(function* pricePage(
@@ -731,12 +739,19 @@ const readPricePage = Effect.fn('SymmyMerchandiseCopy.pricePage')(function* pric
     figures.set(variantId, { ...figures.get(variantId), ...stated });
   const observedAt = answer.effectiveAt;
   const priceKey = [key.marketId, key.channelId, key.currencyCode, key.unitId, key.unitQuantity].join('|');
+  const absent = new Set(
+    answer.prices.flatMap((price) =>
+      Predicate.isTagged(price, 'NO_APPLICABLE_PRICE') ? [price.catalogSelection.variantRef.resourceId] : [],
+    ),
+  );
   for (const { ended, nextChangeAt, variantId } of answer.baseStates ?? []) {
     if (nextChangeAt !== undefined) {
       add(variantId, { nextPriceChangeAt: nextChangeAt });
     }
     if (ended !== undefined) {
       add(variantId, { priceRemoved: true, priceSource: { ...ended, observedAt, priceKey } });
+    } else if (absent.has(variantId)) {
+      add(variantId, { priceMissing: true, priceSource: { observedAt, priceKey } });
     }
   }
   const netPrices = symmyNetPricesOf(found, key.currencyCode);
@@ -1965,10 +1980,10 @@ const recordCopies = Effect.fn('SymmyMerchandiseCopy.recordCopies')(function* re
  * Whether the shop shows the prices Pricing holds, as the log and the traces always answer it: the variants still due,
  * those whose last copy failed and those the shop holds differently. All are 0 when it does. `unchecked` ones have no
  * known change; a copy of every product has yet to come to them. `unpriced` ones are among the differing: Pricing never
- * held a price of theirs under the company's price key. The shop keeps what it has, so this is a report and not a
- * removal: after a change of the market, unit, channel or currency the prices are still to be entered under the new key.
+ * held a price of theirs under the company's price key. AKROS hides them until they have one, any other shop keeps what
+ * it has: after a change of the market, unit, channel or currency the prices are still to be entered under the new key.
  * `imprecise` ones have a price of more than two decimals and `endUnknown` ones a price that ended without the shop
- * knowing that it stores that one: both stay on sale at what the shop has, and are reported until Pricing is corrected.
+ * knowing that it stores that one (never in AKROS, which hides them): both stay on sale at what the shop has, and are reported until Pricing is corrected.
  * `stockFailed` is stock whose copy failed and is tried again; `stockHeld` is stock the shop refused until its source
  * changes (no price, no SKU, a SKU of a product the shop has on its own): nothing of that is tried again meanwhile.
  */
@@ -2013,7 +2028,7 @@ const notePrices = Effect.fn('SymmyMerchandiseCopy.prices')(function* notePrices
     );
     if (unpriced > 0) {
       yield* Console.error(
-        `${LOG} configuration of ${key}: ${String(unpriced)} variants never had a price in Pricing under the company's market, unit, channel and currency; the shop was left as it is`,
+        `${LOG} configuration of ${key}: ${String(unpriced)} variants never had a price in Pricing under the company's market, unit, channel and currency; the AKROS shop hides them, any other was left as it is`,
       );
     }
     if (imprecise > 0) {

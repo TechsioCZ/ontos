@@ -45,7 +45,13 @@ import {
   stockMovements,
 } from '../database/schema.ts';
 import { shownGrossOf } from '../../shared/domain/unit-price.ts';
-import { foldStockMovements, productRateOf, realVariantsOf, toProductRecord } from './stock-levels.ts';
+import {
+  foldStockMovements,
+  isOfferedVariant,
+  productRateOf,
+  realVariantsOf,
+  toProductRecord,
+} from './stock-levels.ts';
 import type { StockLevels } from './stock-levels.ts';
 import { CompanyTaxRatesSchema, heldRatesOf, sellableRatesOf } from './tax-rates.ts';
 import type { CompanyTaxRates, HeldProductRates, SellableVatRates } from './tax-rates.ts';
@@ -215,7 +221,7 @@ const otherLanguageNames = (localized: LocalizedNames | LocalizedVariantNames | 
  * names in every shop language are part of it, so a shopper finds a product by the name their language shows.
  */
 export const productSearchText = (
-  product: Pick<Product, 'localized' | 'name' | 'parameters' | 'shortDescription' | 'sku' | 'variants'>,
+  product: Pick<Product, 'localized' | 'name' | 'parameters' | 'priceHold' | 'shortDescription' | 'sku' | 'variants'>,
 ) =>
   foldSearchText(
     [
@@ -225,15 +231,15 @@ export const productSearchText = (
       product.shortDescription ?? '',
       ...parameterText(product.parameters),
       ...(product.variants ?? []).flatMap((variant) =>
-        variant.active === false
-          ? []
-          : [
+        isOfferedVariant(product.priceHold, variant)
+          ? [
               variant.name,
               ...otherLanguageNames(variant.localized),
               variant.sku ?? '',
               variant.attributes,
               ...parameterText(variant.parameters),
-            ],
+            ]
+          : [],
       ),
     ].join(' '),
   );
@@ -360,7 +366,7 @@ export const productRowsOf = Effect.fn('MerchandiseStore.productRowsOf')(functio
     const { priceTiers: _variantTiers, ...variantDocument } = encodedVariants?.[position] ?? {};
     return {
       ...scope,
-      active: variant.active !== false,
+      active: isOfferedVariant(product.priceHold, variant),
       document: variantDocument,
       grossPriceMinor:
         variant.priceMinor === undefined ? null : (shownGrossOf(variant, variant.priceMinor, rate) ?? null),

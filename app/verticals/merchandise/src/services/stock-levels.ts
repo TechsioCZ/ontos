@@ -149,6 +149,24 @@ const availabilityRank = {
 
 export const realVariantsOf = (product: Product) => (product.variants ?? []).filter(isRealVariant);
 
+/** Whether the Catalog variant waits for its price (`priceHold`). */
+const lacksPrice = (hold: Product['priceHold'], catalogVariantId: Product['catalogVariantId']): boolean =>
+  catalogVariantId !== undefined && hold?.catalogVariantIds.includes(catalogVariantId) === true;
+
+/** Whether the shop may show and sell a variant of a row with that hold: it is active and has its price. */
+export const isOfferedVariant = (
+  hold: Product['priceHold'],
+  { active, catalogVariantId }: Pick<ProductVariant, 'active' | 'catalogVariantId'>,
+): boolean => active !== false && !lacksPrice(hold, catalogVariantId);
+
+/** Whether the shop has a price to sell the product at: that of an offered variant, or its own when it has none. */
+export const hasOfferedPrice = (product: Product): boolean => {
+  const variants = realVariantsOf(product);
+  return variants.length > 0
+    ? variants.some((variant) => variant.priceMinor > 0 && isOfferedVariant(product.priceHold, variant))
+    : product.currentPriceMinor > 0 && !lacksPrice(product.priceHold, product.catalogVariantId);
+};
+
 /** One sellable variant as its product prices and stocks it, at the product's one rate ({@link productRateOf}). */
 export const toVariantRecord = (
   product: Product,
@@ -207,9 +225,10 @@ export const productRateOf = (
  * Variant availability stays truthful even when the product is catalogue-only (minimum zero).
  * Products with real variants derive value, availability and the lowest active price from those variants.
  * A price stored without its gross gets one at the product's rate ({@link productRateOf}).
+ * A variant that waits for its price is shown as an inactive one.
  */
 export const toProductRecord = (
-  { offSaleBy: _by, priceHold: _hold, symmyStock: _stock, ...product }: Product,
+  { offSaleBy: _by, priceHold, symmyStock: _stock, ...product }: Product,
   stock: StockLevels,
   rates: SellableVatRates,
   held: HeldProductRates,
@@ -217,7 +236,12 @@ export const toProductRecord = (
   const stockOnHand = normalizeQuantity(stock.total);
   const rate = productRateOf(product, rates, held);
   const variants = realVariantsOf(product).map((variant) =>
-    toVariantRecord(product, variant, stock.variants.get(variant.id) ?? 0, rate),
+    toVariantRecord(
+      product,
+      { ...variant, active: isOfferedVariant(priceHold, variant) },
+      stock.variants.get(variant.id) ?? 0,
+      rate,
+    ),
   );
   if (variants.length === 0) {
     const grossPriceMinor = shownGrossOf(product, product.currentPriceMinor, rate);

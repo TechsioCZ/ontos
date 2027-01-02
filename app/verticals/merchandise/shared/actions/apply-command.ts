@@ -727,6 +727,11 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
        * haléře. The ERP then owns the variant's (or plain product's) tiers (`sourcePriceTiers`). An empty list states
        * the ERP has no breaks (what it set goes); a list replaces them; left out, the stored tiers stay.
        */
+      /**
+       * Pricing proved that the variant has no price under the shop's own price key and never had one; `priceSource` says
+       * when and under which key. AKROS hides the variant until a price arrives, in any other shop it changes nothing.
+       */
+      priceMissing: Schema.optionalKey(Schema.Literal(true)),
       priceNetMinor: MinorAmountSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
       /**
        * Pricing proved that the variant had a price under the shop's own price key and that it was removed or ran out:
@@ -737,14 +742,15 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
       /**
        * The Pricing price `priceNetMinor` or `priceRemoved` is of: its id, the key it stands under, the revision that is
        * Current (of an ended one its last, the retirement), and when Pricing said so on the database's clock. What was said before the price the shop
-       * took last is left out, and a removal counts only for that very price.
+       * took last is left out, and a removal counts only for that very price, except in the AKROS shop, which sells
+       * nothing Pricing has no price of. A missing price (`priceMissing`) has no id and no revision.
        */
       priceSource: Schema.optionalKey(
         Schema.Struct({
           observedAt: Schema.DateTimeUtcFromString,
-          priceId: SourcePriceIdSchema,
+          priceId: Schema.optionalKey(SourcePriceIdSchema),
           priceKey: SourcePriceKeySchema,
-          revision: Schema.Int.check(Schema.isGreaterThan(0)),
+          revision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
         }),
       ),
       priceTiers: Schema.Struct({ minimumQuantity: SourceOrderQuantitySchema, priceNetMinor: MinorAmountSchema }).pipe(
@@ -828,7 +834,7 @@ export const SourceUpsertResultSchema = Schema.Struct({
   outcome: Schema.Literals(['CREATED', 'UPDATED', 'UNCHANGED', 'REFUSED']),
   /**
    * How many variants keep a price although Pricing said one of theirs ended: the shop does not know that the price it
-   * stores is that one, so it took nothing off sale.
+   * stores is that one, so it took nothing off sale. None in the AKROS shop, which hides them.
    */
   priceEndsUnknown: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
   productId: ProductIdReferenceSchema,

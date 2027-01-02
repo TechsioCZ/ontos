@@ -2482,7 +2482,8 @@ it.effect(
             termsStatedAt: DateTime.makeUnsafe(at),
           });
           expect(taken.get(ended.sku)).toMatchObject({ priceRemoved: true, priceSource });
-          for (const field of ['priceNetMinor', 'priceRemoved', 'priceSource', 'termsStatedAt']) {
+          expect(taken.get(never.sku)).toMatchObject({ priceMissing: true, priceSource: { observedAt, priceKey } });
+          for (const field of ['priceNetMinor', 'priceRemoved', 'termsStatedAt']) {
             expect(taken.get(never.sku)).not.toHaveProperty(field);
           }
         }),

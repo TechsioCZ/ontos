@@ -311,6 +311,8 @@ import type { CzVatClassificationCode } from '@app/shared-contracts/cz-vat-class
 import {
   foldStockMovements,
   productLedgerOf,
+  hasOfferedPrice,
+  isOfferedVariant,
   realVariantsOf,
   stockLevelsOf,
   stockOnHandOf,
@@ -1435,21 +1437,28 @@ const sourceUnitOf = (unit: string | undefined, fallback: Product['unit']): Prod
 };
 
 /**
- * The hold of a row some variants leave. One that leaves with its price missing keeps the row off sale also once the
- * others have theirs back.
+ * The hold of a row some variants leave. One that leaves with its price missing keeps a row that is off sale there also
+ * once the others have theirs back.
  */
-const priceHoldAfter = (hold: Product['priceHold'], leaves: (catalogVariantId: string) => boolean) => {
+const priceHoldAfter = (
+  { priceHold: hold, published }: Product,
+  leaves: (catalogVariantId: string) => boolean,
+): Product['priceHold'] => {
   const held = hold?.catalogVariantIds.filter((id) => !leaves(id)) ?? [];
   return hold === undefined || held.length === 0
     ? undefined
-    : { catalogVariantIds: held, publish: hold.publish && held.length === hold.catalogVariantIds.length };
+    : {
+        catalogVariantIds: held,
+        publish: hold.publish && (published !== false || held.length === hold.catalogVariantIds.length),
+      };
 };
 
 /**
  * The shop product without its Symmy link: no mark, ERP code or Catalog product id, and no Catalog variant id on the
  * product or on a variant whose id `drop` names (every one when `drop` is undefined). The mark and the ERP code stay
  * while another variant is still linked. Price, stock, texts, pictures and publication are untouched: a row off sale for
- * want of a source price stays off sale, and is the staff's to price and publish.
+ * want of a source price stays off sale, and is the staff's to price and publish. So is a variant hidden for want of one
+ * on a row that sells: it stays as an inactive variant.
  */
 const withoutSymmyLink = (product: Product, drop?: ReadonlySet<string>): Product => {
   const dropped = (catalogVariantId: string | undefined) =>
@@ -1459,7 +1468,7 @@ const withoutSymmyLink = (product: Product, drop?: ReadonlySet<string>): Product
     catalogVariantId,
     erpCode,
     importedVia,
-    priceHold,
+    priceHold: _hold,
     sourceLocales,
     variants: storedVariants,
     ...rest
@@ -1469,14 +1478,16 @@ const withoutSymmyLink = (product: Product, drop?: ReadonlySet<string>): Product
       return variant;
     }
     const { catalogVariantId: _catalogVariant, ...unlinked } = variant;
-    return unlinked;
+    return product.published === false || isOfferedVariant(product.priceHold, variant)
+      ? unlinked
+      : { ...unlinked, active: false };
   });
   const keptVariant = dropped(catalogVariantId) ? undefined : catalogVariantId;
   const stillLinked =
     keptVariant !== undefined || (variants ?? []).some((variant) => variant.catalogVariantId !== undefined);
   // Unlinked, every name is the staff's to edit.
   const owned = stillLinked && sourceLocales !== undefined ? { ...rest, sourceLocales } : rest;
-  const heldAfter = priceHoldAfter(priceHold, dropped);
+  const heldAfter = priceHoldAfter(product, dropped);
   const withheld = stillLinked && heldAfter !== undefined ? { ...owned, priceHold: heldAfter } : owned;
   const marked = stillLinked && importedVia !== undefined ? { ...withheld, importedVia } : withheld;
   const coded = stillLinked && erpCode !== undefined ? { ...marked, erpCode } : marked;
@@ -1493,12 +1504,35 @@ interface SourcePriceNews {
   readonly priced: readonly SourceVariantInput['catalogVariantId'][];
 }
 
+/** Whether the shop hides what Pricing has no price of, variant by variant: AKROS decided so. */
+const hidesUnpriced = ({ akrosStorefront }: Pick<MerchandiseCommandInput, 'akrosStorefront'>) =>
+  akrosStorefront === true;
+
+/**
+ * A row with a price hold on or off sale. AKROS hides only the variants without a price (`isOfferedVariant`) and the
+ * row once nothing of it has one; in any other shop the row is off sale while one of its prices is missing.
+ */
+const heldPublication = (
+  product: Product,
+  priceHold: NonNullable<Product['priceHold']>,
+  input: Pick<MerchandiseCommandInput, 'akrosStorefront'>,
+): Product => {
+  const held = { ...product, priceHold };
+  return { ...held, published: priceHold.publish && hidesUnpriced(input) && hasOfferedPrice(held) };
+};
+
 /**
  * The row on or off sale for its source prices. Every row follows this one rule, wherever it came from: while a variant
- * still on the row has lost its price the row is off sale, and `publish`, what the shop wants besides, waits. News of
- * neither kind (a price not read, or one Pricing never held) changes nothing.
+ * still on the row has lost its price it is held (`heldPublication`), and `publish`, what the shop wants besides, waits.
+ * News of neither kind (a price not read) changes nothing.
  */
-const withPriceHold = (before: Product | undefined, after: Product, publish: boolean, news: SourcePriceNews) => {
+const withPriceHold = (
+  before: Product | undefined,
+  after: Product,
+  publish: boolean,
+  news: SourcePriceNews,
+  input: Pick<MerchandiseCommandInput, 'akrosStorefront'>,
+): Product => {
   const { priceHold: _hold, ...unheld } = after;
   const priced = new Set<string>(news.priced);
   const present = new Set<string | undefined>([
@@ -1508,28 +1542,40 @@ const withPriceHold = (before: Product | undefined, after: Product, publish: boo
   const held = new Set([...(before?.priceHold?.catalogVariantIds ?? []), ...news.lost]);
   const catalogVariantIds = [...held].filter((id) => present.has(id) && !priced.has(id)).toSorted();
   if (catalogVariantIds.length > 0) {
-    return { ...unheld, priceHold: { catalogVariantIds, publish }, published: false } satisfies Product;
+    return heldPublication(unheld, { catalogVariantIds, publish }, input);
   }
   return before?.priceHold === undefined ? unheld : ({ ...unheld, published: publish } satisfies Product);
 };
 
-/** Whether Pricing lost the price the row stores for the variant. */
-const losesStoredPrice = (source: SourceVariantInput, storedMinor: number | undefined) =>
-  source.priceRemoved === true && (storedMinor ?? 0) > 0;
-const pricedIdsOf = (sources: readonly SourceVariantInput[]) =>
-  sources.flatMap((source) => ((source.priceNetMinor ?? null) === null ? [] : [source.catalogVariantId]));
+/** Whether Pricing lost the price the row stores for the variant; 0 is no price to sell at either. */
+const losesStoredPrice = (source: SourceVariantInput, storedMinor: number | undefined, hides: boolean) =>
+  (source.priceRemoved === true && (storedMinor ?? 0) > 0) || (hides && source.priceNetMinor === 0);
+const pricedIdsOf = (sources: readonly SourceVariantInput[], hides: boolean) =>
+  sources.flatMap(({ catalogVariantId, priceNetMinor }) =>
+    (priceNetMinor ?? null) === null || (hides && priceNetMinor === 0) ? [] : [catalogVariantId],
+  );
 
 /** What a row the copy keeps itself learned: `stored` are the prices of its variants as the row has them now. */
-const ownPriceNews = (sources: readonly SourceVariantInput[], stored: readonly (number | undefined)[]) => {
+const ownPriceNews = (
+  sources: readonly SourceVariantInput[],
+  stored: readonly (number | undefined)[],
+  hides: boolean,
+): SourcePriceNews => {
   const unpriced = sources.flatMap((source, index) => ((stored[index] ?? 0) > 0 ? [] : [source.catalogVariantId]));
   // A row none of whose variants has a price waits for the first of them, whether it lost them or never had any.
   return unpriced.length === sources.length
     ? { lost: unpriced, priced: [] }
     : {
         lost: sources.flatMap((source, index) =>
-          losesStoredPrice(source, stored[index]) ? [source.catalogVariantId] : [],
+          losesStoredPrice(source, stored[index], hides) ? [source.catalogVariantId] : [],
         ),
-        priced: [...pricedIdsOf(sources), ...unpriced],
+        // A stored 0 stays held in a shop that hides it; a variant that stores nothing is not shown anyway.
+        priced: [
+          ...pricedIdsOf(sources, hides),
+          ...sources.flatMap((source, index) =>
+            stored[index] === undefined || (stored[index] === 0 && !hides) ? [source.catalogVariantId] : [],
+          ),
+        ],
       };
 };
 
@@ -2084,12 +2130,16 @@ const finishSourceLink = Effect.fn('Merchandise.finishSourceLink')(function* fin
     target.priceHold?.publish ?? target.published !== false,
     {
       lost: targets.flatMap((pair) =>
-        losesStoredPrice(pair.source, priceOf('variantId' in pair ? pair.variantId : undefined))
+        losesStoredPrice(pair.source, priceOf('variantId' in pair ? pair.variantId : undefined), hidesUnpriced(input))
           ? [pair.source.catalogVariantId]
           : [],
       ),
-      priced: pricedIdsOf(targets.map(({ source }) => source)),
+      priced: pricedIdsOf(
+        targets.map(({ source }) => source),
+        hidesUnpriced(input),
+      ),
     },
+    input,
   );
   const entity = yield* entityIdOf(target.id);
   if (movements.length === 0 && sameSourceOwnedFields(completed, target)) {
@@ -2404,7 +2454,8 @@ const upsertSourceProduct = Effect.fn('Merchandise.upsertSourceProduct')(functio
     existing,
     wanted,
     wanted.published === true,
-    ownPriceNews(value.variants, storedPrices),
+    ownPriceNews(value.variants, storedPrices, hidesUnpriced(input)),
+    input,
   );
   // The ERP owns the name of every language it sends (null clears it); a language it leaves out keeps its stored name.
   const withSource = withSourceLocales(
@@ -2480,12 +2531,13 @@ const upsertOrderedSourceProduct = Effect.fn('Merchandise.upsertOrderedSourcePro
     taken,
     storedSourcePriceIn(state.products),
     sourceRowIn(state.products),
+    hidesUnpriced(input),
   );
   const change = yield* upsertSourceProduct(state, command, input);
   const stored = storedSourcePriceIn(change.state.products);
-  const priceEndsUnknown = [...unconfirmed.keys()].filter(
-    (catalogVariantId) => (stored(catalogVariantId) ?? 0) > 0,
-  ).length;
+  const priceEndsUnknown = hidesUnpriced(input)
+    ? 0
+    : [...unconfirmed.keys()].filter((catalogVariantId) => (stored(catalogVariantId) ?? 0) > 0).length;
   const answer: SourceUpsertResult =
     priceEndsUnknown === 0 ? change.sourceUpsert : { ...change.sourceUpsert, priceEndsUnknown };
   // A refused product says itself that nothing of it was taken.
@@ -2541,11 +2593,22 @@ const withStaffPublication = (
   published: boolean,
 ): Product => {
   if (published) {
-    return { ...product, published };
+    const shown: Product = { ...product, published };
+    return priceHold === undefined ? shown : { ...shown, priceHold: { ...priceHold, publish: true } };
   }
   const hidden: Product = { ...product, offSaleBy: 'STAFF', published };
   return priceHold === undefined ? hidden : { ...hidden, priceHold: { ...priceHold, publish: false } };
 };
+
+/** The edited row on or off sale as its price hold has it: staff may have changed which variants it offers. */
+const republished = (product: Product, input: MerchandiseCommandInput): Product =>
+  product.priceHold === undefined ? product : heldPublication(product, product.priceHold, input);
+
+/** A product cannot be published while the shop has no price to sell it at. */
+const refuseUnpricedPublication = (product: Product, input: MerchandiseCommandInput) =>
+  product.priceHold === undefined || (hidesUnpriced(input) && hasOfferedPrice(product))
+    ? Effect.void
+    : conflict('Produkt nemá v Cenících platnou cenu. Doplňte ji tam, do té doby ho nelze zveřejnit.');
 
 const updateProduct = Effect.fn('Merchandise.updateProduct')(function* updateProduct(
   state: MerchandiseState,
@@ -2563,8 +2626,8 @@ const updateProduct = Effect.fn('Merchandise.updateProduct')(function* updatePro
   if (skuTakenByOther(state.products, value.patch.sku, product.id)) {
     return yield* conflict('A product with this SKU already exists');
   }
-  if (value.patch.published === true && product.priceHold !== undefined) {
-    return yield* conflict('Produkt nemá v Cenících platnou cenu. Doplňte ji tam, do té doby ho nelze zveřejnit.');
+  if (value.patch.published === true) {
+    yield* refuseUnpricedPublication(product, input);
   }
   // categoryPathIds is server-derived; categoryId moves the product inside the storefront category tree.
   const {
@@ -2610,7 +2673,8 @@ const updateProduct = Effect.fn('Merchandise.updateProduct')(function* updatePro
   }
   const chosen =
     value.patch.published === undefined ? categorized : withStaffPublication(categorized, value.patch.published);
-  const withVariants: Product = variants === undefined ? chosen : { ...chosen, variants };
+  const edited: Product = variants === undefined ? chosen : { ...chosen, variants };
+  const withVariants = republished(edited, input);
   const updated = withContentHistory(product, reclassifiedGross(withVariants, product, input.tax), input);
   const entity = yield* entityIdOf(product.id);
   return { entityIds: [entity], state: withProduct(state, updated) };
