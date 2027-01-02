@@ -592,7 +592,7 @@ it.layer(Layer.merge(Reactivity.layer, NodeCrypto.layer))('OAuthGrantRegistry na
       }).pipe(Effect.provide(fixture.context));
       expect(fixture.events).toEqual(['begin', 'select', 'update', 'update', 'commit']);
       expect(fixture.queries[1]?.table).toBe(principalAuthBindings);
-      expect(parameterFor(fixture.queries[1], 'revoked_at')).toBe(null);
+      expect(parameterFor(fixture.queries[1], 'revoked_at')).toBeNull();
       expect(parameterFor(fixture.queries[1], 'status')).toBe('disabled');
       const binding = sqlOf(fixture.queries[1]);
       expect(binding.params).toEqual(

@@ -425,7 +425,7 @@ const holdTable = Effect.fnUntraced(function* holdTable(
     )
     .pipe(Effect.forkScoped);
   yield* Deferred.await(held);
-  return Deferred.succeed(release, true).pipe(Effect.andThen(Fiber.join(holder)));
+  return { release: Deferred.succeed(release, true).pipe(Effect.andThen(Fiber.join(holder))) };
 });
 /** Waits, in the database, until exactly this many of its connections wait for a lock. */
 const untilWaiting = ({ admin }: World, connections: 1 | 2) =>
@@ -565,14 +565,14 @@ const approvalBehindReset = Effect.gen(function* approvalBehindResetCase() {
   const here = yield* world;
   const person = yield* here.newUser;
   const { sessionId } = yield* here.signIn(person);
-  const release = yield* holdTable(here, 'auth.staff_security_events');
+  const held = yield* holdTable(here, 'auth.staff_security_events');
   const reset = yield* here.setPasswordByInvitation(person.id, randomUUID()).pipe(Effect.forkScoped);
   yield* untilWaiting(here, 1);
   // The reset has ended what it saw. This request still passed as signed in, and its draft is new.
   const late = yield* here.draft(person, sessionId);
   const approval = yield* here.approve(person, late).pipe(Effect.forkScoped);
   yield* untilWaiting(here, 2);
-  yield* release;
+  yield* held.release;
   expect(yield* Fiber.join(reset)).toBe(200);
   expect(yield* Fiber.join(approval)).toBeUndefined();
   expect(yield* here.statusOf(late.grantId)).toMatchObject({ status: 'draft' });
@@ -584,12 +584,12 @@ const approvalBeforeReset = Effect.gen(function* approvalBeforeResetCase() {
   const { sessionId } = yield* here.signIn(person);
   const grant = yield* here.draft(person, sessionId);
   // The approval made the grant active but has not committed: the reset has to wait for it, then ends it.
-  const release = yield* holdTable(here, 'core.principal_auth_bindings');
+  const held = yield* holdTable(here, 'core.principal_auth_bindings');
   const approval = yield* here.approve(person, grant).pipe(Effect.forkScoped);
   yield* untilWaiting(here, 1);
   const reset = yield* here.setPasswordByInvitation(person.id, randomUUID()).pipe(Effect.forkScoped);
   yield* untilWaiting(here, 2);
-  yield* release;
+  yield* held.release;
   expect(yield* Fiber.join(approval)).toBeDefined();
   expect(yield* Fiber.join(reset)).toBe(200);
   expect(yield* here.statusOf(grant.grantId)).toEqual(ended);
@@ -599,12 +599,12 @@ const refreshDuringReset = Effect.gen(function* refreshDuringResetCase() {
   const here = yield* world;
   const person = yield* here.newUser;
   const mine = yield* here.connect(person);
-  const release = yield* holdTable(here, 'auth.staff_security_events');
+  const held = yield* holdTable(here, 'auth.staff_security_events');
   const reset = yield* here.setPasswordByInvitation(person.id, randomUUID()).pipe(Effect.forkScoped);
   yield* untilWaiting(here, 1);
   const refreshed = yield* here.refresh(mine.tokens.refresh_token).pipe(Effect.forkScoped);
   yield* untilWaiting(here, 2);
-  yield* release;
+  yield* held.release;
   expect(yield* Fiber.join(reset)).toBe(200);
   expect((yield* Fiber.join(refreshed)).status).toBe(400);
   // A refresh inserts its new token after it used the old one, so one can land behind the reset. It is worth nothing.
