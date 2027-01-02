@@ -1,5 +1,6 @@
 import "server-only";
 import { Effect, Option, Schema } from "effect";
+import { cache } from "react";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { portalRoute } from "./gateway";
@@ -415,20 +416,20 @@ export const requestPortal = async (): Promise<{ cookie: string | null; origin: 
   return { cookie: requestHeaders.get("cookie"), origin: `${protocol}://${host}` };
 };
 
-/** The fresh owner admission of the current server request, or null for a guest. */
-export const readRequestAccount = async (
-  options: PortalRequestOptions = {},
-): Promise<CustomerAccount | null> => {
+/** One portal verdict per server render. Route handlers and commands own their own reads and response cookies. */
+export const readPageAccountState = cache(async (): Promise<AccountState> => {
   const { cookie, origin } = await requestPortal();
-  return await readAccount(origin, cookie, options);
+  return await readAccountState(origin, cookie);
+});
+
+export const readRequestAccount = async (): Promise<CustomerAccount | null> => {
+  const current = await readPageAccountState();
+  return current.account;
 };
 
 /** Server pages require a fresh owner admission. No browser-storage or email-based identity fallback. */
-export const requireCustomerAccount = async (
-  options: PortalRequestOptions = {},
-): Promise<CustomerAccount> => {
-  const { cookie, origin } = await requestPortal();
-  const current = await readAccountState(origin, cookie, options);
+export const requireCustomerAccount = async (): Promise<CustomerAccount> => {
+  const current = await readPageAccountState();
   // Signed in with an unfinished registration: the shop offers to finish it rather than a second sign-in.
   if (current.state === "enrollment") {
     redirect(await signInHref("/dokonceni-registrace"));
