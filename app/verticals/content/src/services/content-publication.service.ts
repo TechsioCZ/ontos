@@ -9,6 +9,7 @@ import { contentRevisions, contentVariants, contents, publicationEvents } from '
 import { storedDocument } from '../domain/stored-document.ts';
 import { unpublishedBlock } from '../domain/public-projection.ts';
 import type { PlacedBlockVariant } from '../domain/public-projection.ts';
+import { selectionDeterminationService } from './selection-determination.service.ts';
 import { contentChangeFeed } from './content-change-feed.service.ts';
 import { placedBlockReads } from './published-content-query.service.ts';
 
@@ -17,9 +18,14 @@ const decodedState = Schema.decodeUnknownOption(PublicationStateSchema);
 /** A variant's publication, under the row lock this service took. */
 export interface LockedPublication {
   readonly contentId: string;
+  readonly draftSlug: string | null;
+  readonly headRevisionId: string | null;
+  readonly kind: string;
+  readonly language: string;
   readonly publicationState: typeof PublicationStateSchema.Type;
   readonly publicationVersion: number;
   readonly publishedRevisionId: string | null;
+  readonly scopeKind: string;
   /** The Content's own subject key; empty without a subject. */
   readonly subjectKey: string;
   readonly variantId: string;
@@ -35,6 +41,14 @@ const makeService = (transaction: ScopedTransactionExecutor) => {
     );
 
   return {
+    clearDraftSlug: Effect.fn('ContentPublication.clearDraftSlug')(function* clearDraftSlug(
+      variant: LockedPublication,
+    ) {
+      yield* transaction
+        .update(contentVariants)
+        .set({ draftSlug: null })
+        .where(variantRow(variant.contentId, variant.variantId));
+    }, withContentPersistenceFailure),
     /**
      * The variant of exactly this Content under a row lock held to commit, so the publication version compared here is
      * the one replaced. A variant of another Content is none, like a missing one. `no key update`, because a writer
@@ -47,9 +61,13 @@ const makeService = (transaction: ScopedTransactionExecutor) => {
       const [row] = yield* transaction
         .select({
           contentId: contentVariants.contentId,
+          draftSlug: contentVariants.draftSlug,
+          headRevisionId: contentVariants.headRevisionId,
+          language: contentVariants.language,
           publicationState: contentVariants.publicationState,
           publicationVersion: contentVariants.publicationVersion,
           publishedRevisionId: contentVariants.publishedRevisionId,
+          scopeKind: contentVariants.scopeKind,
         })
         .from(contentVariants)
         .where(variantRow(contentId, variantId))
@@ -58,7 +76,7 @@ const makeService = (transaction: ScopedTransactionExecutor) => {
         return Option.none<LockedPublication>();
       }
       const [content] = yield* transaction
-        .select({ subjectKey: contents.subjectKey })
+        .select({ kind: contents.kind, subjectKey: contents.subjectKey })
         .from(contents)
         .where(and(eq(contents.tenantId, tenantId), eq(contents.id, row.contentId)));
       const publicationState = decodedState(row.publicationState);
@@ -67,6 +85,7 @@ const makeService = (transaction: ScopedTransactionExecutor) => {
       }
       return Option.some<LockedPublication>({
         ...row,
+        kind: content.kind,
         publicationState: publicationState.value,
         subjectKey: content.subjectKey,
         variantId,
@@ -171,3 +190,10 @@ const makeService = (transaction: ScopedTransactionExecutor) => {
 
 export const contentPublicationService = (transaction: ScopedTransactionExecutor) =>
   Effect.succeed(makeService(transaction));
+
+/** Publication and address changes share the same governed business transaction. */
+export const publishRevisionService = (transaction: ScopedTransactionExecutor) =>
+  Effect.all(
+    { publication: contentPublicationService(transaction), selections: selectionDeterminationService(transaction) },
+    { concurrency: 1 },
+  ).pipe(Effect.map(({ publication, selections }) => ({ ...publication, ...selections })));

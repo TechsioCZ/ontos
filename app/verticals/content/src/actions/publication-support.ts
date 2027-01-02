@@ -20,7 +20,13 @@ export const publicationDomainEvents = {
   [publicationChangedTopic]: publicationChangedSchema,
 } as const;
 
+const addressChange = Schema.Struct({
+  changePosition: auditCount,
+  selectionId: auditId,
+  version: auditCount,
+});
 export const PublicationAuditEvidenceSchema = auditEvidence({
+  addresses: addressChange.pipe(Schema.Array, Schema.optionalKey),
   changePosition: Schema.optionalKey(auditCount),
   contentId: auditId,
   /** The revision that was Current before a publication; absent when none was. */
@@ -31,7 +37,10 @@ export const PublicationAuditEvidenceSchema = auditEvidence({
 });
 
 export type PublicationServices = Effect.Success<ReturnType<typeof contentPublicationService>>;
-type Handled = ActionHandlerContext<typeof publicationDomainEvents, PublicationServices>;
+type Handled = Pick<
+  ActionHandlerContext<typeof publicationDomainEvents, PublicationServices>,
+  'services' | 'scope' | 'recordAuditEvidence' | 'addDomainEvent' | 'addOutboxMessage'
+>;
 
 type Variant = Option.Option.Value<Effect.Success<ReturnType<PublicationServices['lockVariant']>>>;
 
@@ -77,6 +86,7 @@ export interface PublicationMessages {
  */
 export const applyPublication = Effect.fn('ContentPublication.apply')(function* applyPublication(
   change: {
+    readonly addresses?: readonly (typeof addressChange.Type)[];
     readonly bindingsChanged: boolean;
     readonly kind: 'PUBLISHED' | 'WITHDRAWN';
     readonly revisionId: string;
@@ -111,6 +121,11 @@ export const applyPublication = Effect.fn('ContentPublication.apply')(function* 
   const { changePosition, publicationVersion } = recorded;
   const answer = { ...changed, changePosition, publicationVersion };
   const replaced = change.kind === 'PUBLISHED' ? replacedRevision(change.variant) : {};
-  yield* context.recordAuditEvidence({ ...answer, ...replaced, outcome: 'APPLIED' });
+  yield* context.recordAuditEvidence({
+    ...answer,
+    ...replaced,
+    ...(change.addresses && { addresses: change.addresses }),
+    outcome: 'APPLIED',
+  });
   return answer;
 });

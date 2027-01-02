@@ -1,11 +1,14 @@
 import type { SaveRevisionPayloadSchema } from '../../shared/action-contracts.ts';
 import { savedRevision, contentModel, draftPayload } from '../support/model.fixture.ts';
 import { and, eq } from 'drizzle-orm';
-import { Effect, Predicate, Schema } from 'effect';
+import { Effect, Predicate, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { inspect } from 'node:util';
 
 import { contentRevisions, contentVariants } from '../../src/database/schema.ts';
+import { publishRevisionAction } from '../../src/actions/publish-revision.action.ts';
+import { contentManagementListRead } from '../../src/api/content-management-list.read.ts';
+import { contentManagementDetailRead } from '../../src/api/content-management-detail.read.ts';
 import { saveRevisionAction } from '../../src/actions/save-revision.action.ts';
 import { ContentRecordNotFound, ContentUnavailable, NotPublished, StaleVersion } from '../../shared/content-errors.ts';
 import { auditsWithOutcome, makeContentActions } from '../support/actions.fixture.ts';
@@ -357,5 +360,163 @@ it.layer(nativeServices, { excludeTestServices: true })('publication and withdra
       expect(yield* model.feed).toEqual([]);
       expect(yield* model.publicationsOf(variant.variantId)).toEqual([]);
     }),
+  );
+});
+
+const pageMove = Effect.fnUntraced(function* pageMove(model: PublicationModel, slug: string, addressOnly: boolean) {
+  const page = yield* model.publishedVariant({ kind: 'LEGAL_PAGE' });
+  yield* model.select({ choice: 'VARIANT', useKey: `page-${slug}`, variantId: page.variantId });
+  const draft = savedRevision(
+    yield* model.actions.run(saveRevisionAction, {
+      ...draftPayload(page, { blocks: [], title: addressOnly ? 'Zveřejněný text' : 'Nové znění' }, page.revisionId),
+      pageAddress: { addressOnly, slug: 'nova' },
+    }),
+  );
+  const command = {
+    contentId: page.contentId,
+    expectedPublicationVersion: 1,
+    pageAddress: {
+      destination: { expectedVersion: 0, slug: 'nova' },
+      language: 'cs',
+      source: { expectedVersion: 1, slug },
+    },
+    revisionId: draft.revisionId,
+    variantId: page.variantId,
+  };
+  return { command, original: model.read({ useKey: `page-${slug}` }), page };
+});
+
+it.layer(nativeServices, { excludeTestServices: true })('page publication and address on PostgreSQL', (suite) => {
+  suite.effect('rolls back both changes, reopens the draft and commits a retry once', () =>
+    Effect.gen(function* retryPage() {
+      const model = yield* newModel();
+      const { command, original, page } = yield* pageMove(model, 'puvodni', false);
+      const before = yield* model.feed;
+      const list = yield* model.actions.read(contentManagementListRead, { overview: true });
+      expect(list.contents[0]?.overview?.variants[0]).toMatchObject({
+        draftSlug: 'nova',
+        headRevisionId: command.revisionId,
+      });
+      const { pageAddress: _address, ...withoutAddress } = command;
+      expect(yield* Effect.flip(model.actions.run(publishRevisionAction, withoutAddress))).toMatchObject({
+        code: 'stale_version',
+      });
+      model.actions.rollBackNextAction();
+      expect(yield* Effect.isFailure(model.actions.run(publishRevisionAction, command))).toBe(true);
+      expect(yield* original).toMatchObject({ revisionId: page.revisionId });
+      expect(yield* model.feed).toEqual(before);
+      const detail = yield* model.actions.read(contentManagementDetailRead, { contentId: page.contentId });
+      expect(detail.variants[0]).toMatchObject({ draftSlug: 'nova', headRevisionId: command.revisionId });
+      const key = yield* nextId;
+      const applied = yield* model.actions.run(publishRevisionAction, command, key);
+      expect(yield* model.actions.run(publishRevisionAction, command, key)).toEqual(applied);
+      expect(yield* original).toEqual({ outcome: 'NO_SELECTION' });
+      expect(yield* model.read({ useKey: 'page-nova' })).toMatchObject({ revisionId: command.revisionId });
+      expect(yield* model.variantRow(page.variantId)).toMatchObject({ draftSlug: null });
+      expect((yield* model.actions.evidence).outbox.map(({ topic }) => topic).toSorted()).toEqual([
+        PUBLICATION_TOPIC,
+        PUBLICATION_TOPIC,
+        ...Array.from({ length: 3 }, () => 'commerce.content.selection-changed.v1'),
+      ]);
+    }),
+  );
+
+  suite.effect('only the first address may omit the prior selection', () =>
+    Effect.gen(function* firstAddress() {
+      const model = yield* newModel();
+      const page = yield* model.variantOf();
+      const save = (slug: string, head?: string) =>
+        model.actions
+          .run(saveRevisionAction, {
+            ...draftPayload(page, { blocks: [], title: slug }, head),
+            pageAddress: { addressOnly: false, slug },
+          })
+          .pipe(Effect.map(savedRevision));
+      const publish = (slug: string, revisionId: string, expectedPublicationVersion: number) =>
+        model.actions.run(publishRevisionAction, {
+          ...page,
+          expectedPublicationVersion,
+          pageAddress: { destination: { expectedVersion: 0, slug }, language: 'cs' },
+          revisionId,
+        });
+      const first = yield* save('prvni');
+      yield* publish('prvni', first.revisionId, 0);
+      const next = yield* save('druha', first.revisionId);
+      expect(yield* Effect.result(publish('druha', next.revisionId, 1))).toMatchObject({
+        failure: { code: 'stale_version' },
+      });
+      expect(yield* model.read({ useKey: 'page-prvni' })).toMatchObject({ revisionId: first.revisionId });
+      expect(yield* model.read({ useKey: 'page-druha' })).toEqual({ outcome: 'NO_SELECTION' });
+    }),
+  );
+
+  suite.effect('a fixed storefront URL stays live with the original wording', () =>
+    Effect.gen(function* permanentRoute() {
+      const model = yield* newModel();
+      const { command, original, page } = yield* pageMove(model, 'obchodni-podminky', false);
+      expect(yield* Effect.flip(model.actions.run(publishRevisionAction, command))).toMatchObject({
+        code: 'page_address_reserved',
+      });
+      expect(yield* original).toMatchObject({ revisionId: page.revisionId });
+      expect(yield* model.variantRow(page.variantId)).toMatchObject({
+        draftSlug: 'nova',
+        headRevisionId: command.revisionId,
+      });
+    }),
+  );
+
+  suite.effect('a single concurrent claim wins and the other public page stays intact', () =>
+    Effect.gen(function* racePages() {
+      const model = yield* newModel();
+      const pages = [yield* pageMove(model, 'jedna', false), yield* pageMove(model, 'druha', false)];
+      const results = yield* Effect.forEach(
+        pages,
+        ({ command }) => Effect.result(model.actions.run(publishRevisionAction, command)),
+        { concurrency: 2 },
+      );
+      expect(results.filter(Result.isSuccess)).toHaveLength(1);
+      for (const [index, move] of pages.entries()) {
+        const result = results[index];
+        if (result !== undefined && Result.isSuccess(result)) {
+          expect(yield* model.read({ useKey: 'page-nova' })).toMatchObject({ revisionId: move.command.revisionId });
+        } else {
+          expect(yield* move.original).toMatchObject({ revisionId: move.page.revisionId });
+          const occupied = {
+            ...move.command,
+            pageAddress: { ...move.command.pageAddress, destination: { expectedVersion: 1, slug: 'nova' } },
+          };
+          expect(yield* Effect.flip(model.actions.run(publishRevisionAction, occupied))).toMatchObject({
+            code: 'page_address_occupied',
+          });
+          expect(yield* model.variantRow(move.page.variantId)).toMatchObject({ draftSlug: 'nova' });
+        }
+      }
+    }),
+  );
+
+  suite.effect(
+    'a slug-only switch respects explicit NONE, stale source and language and keeps publication history',
+    () =>
+      Effect.gen(function* moveOnly() {
+        const model = yield* newModel();
+        const { command, original, page } = yield* pageMove(model, 'stara', true);
+        const history = yield* model.publicationsOf(page.variantId);
+        yield* model.select({ choice: 'NONE', useKey: 'page-nova' });
+        const move = (patch: Partial<typeof command.pageAddress>) =>
+          model.actions.run(publishRevisionAction, { ...command, pageAddress: { ...command.pageAddress, ...patch } });
+        expect(yield* Effect.flip(move({ destination: { expectedVersion: 1, slug: 'nova' } }))).toMatchObject({
+          code: 'page_address_occupied',
+        });
+        yield* model.select({ choice: 'UNSET', expectedVersion: 1, useKey: 'page-nova' });
+        const destination = { expectedVersion: 2, slug: 'nova' };
+        expect(yield* Effect.isFailure(move({ destination, language: 'en' }))).toBe(true);
+        expect(yield* Effect.isFailure(move({ destination, source: { expectedVersion: 0, slug: 'stara' } }))).toBe(
+          true,
+        );
+        expect(yield* original).toMatchObject({ revisionId: page.revisionId });
+        expect(yield* move({ destination })).toMatchObject({ addressVersion: 3, publicationVersion: 1 });
+        expect(yield* model.revisionIdsOf(page.variantId)).toEqual([page.revisionId]);
+        expect(yield* model.publicationsOf(page.variantId)).toEqual(history);
+      }),
   );
 });

@@ -4,7 +4,7 @@ import type { SelectionChoice } from '@app/content-contracts/selection';
 import type { ContentScope } from '@app/content-contracts/scope';
 import type { SubjectKey } from '@app/content-contracts/subject';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, like } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
 
 import { contentPersistenceUnavailable, withContentPersistenceFailure } from '../database/persistence-failure.ts';
@@ -43,6 +43,27 @@ const makeService = (transaction: ScopedTransactionExecutor) => {
   const feed = contentChangeFeed(transaction);
 
   return {
+    /** A first page address must not silently add an alias to an already addressed variant. */
+    hasPageAddress: Effect.fn('SelectionDetermination.hasPageAddress')(function* hasPageAddress(
+      variantId: string,
+      language: string,
+    ) {
+      const [address] = yield* transaction
+        .select({ id: useSelections.id })
+        .from(useSelections)
+        .where(
+          and(
+            eq(useSelections.tenantId, tenantId),
+            eq(useSelections.variantId, variantId),
+            eq(useSelections.language, language),
+            eq(useSelections.subjectKey, ''),
+            eq(useSelections.targetKind, 'TENANT'),
+            like(useSelections.useKey, 'page-%'),
+          ),
+        )
+        .limit(1);
+      return address !== undefined;
+    }, withContentPersistenceFailure),
     /** The stored determination under a row lock held to commit; none while the Tenant never set one. */
     lockDetermination: Effect.fn('SelectionDetermination.lock')(function* lockDetermination(key: DeterminationKey) {
       const columns = keyColumns(key);

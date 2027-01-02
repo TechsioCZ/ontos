@@ -6,6 +6,7 @@ import {
   EditorialNoteSchema,
   ExpectedVersionSchema,
 } from '@app/content-contracts/content';
+import { PageSlugSchema } from '@app/content-contracts/content-management-detail';
 import { ContentDocumentSchema } from '@app/content-contracts/document';
 import { ExternalHostSchema } from '@app/content-contracts/external-url';
 import { ContentIdSchema } from '@app/content-contracts/identity';
@@ -18,7 +19,7 @@ import { MediaAssetRefSchema } from '@app/core-runtime/resources/media-asset';
 import { Schema } from 'effect';
 
 /*
- * The public payloads and results of the Content Actions. A result carries ids, versions and positions only, never a
+ * The public payloads and results of the Content Actions. A result carries ids, versions, timestamps and positions only, never a
  * name, a document or a note.
  */
 
@@ -65,6 +66,13 @@ export const SaveRevisionPayloadSchema = Schema.Struct({
   coverUpload: Schema.optionalKey(Schema.Struct({ alt: boundedText(1000), image: ArticleUpload })),
   document: ContentDocumentSchema,
   editorialNote: Schema.optionalKey(EditorialNoteSchema),
+  pageAddress: Schema.optionalKey(
+    Schema.Struct({
+      addressOnly: Schema.Boolean,
+      expectedDraftSlug: Schema.optionalKey(PageSlugSchema),
+      slug: Schema.optionalKey(PageSlugSchema),
+    }),
+  ),
   /** The head the draft was written over; absent for the first revision of a variant. */
   expectedHeadRevisionId: Schema.optionalKey(ContentIdSchema),
   variantId: ContentIdSchema,
@@ -73,6 +81,7 @@ export const SaveRevisionResultSchema = Schema.Struct({
   contentId: ContentIdSchema,
   coverAssetRef: Schema.optionalKey(MediaAssetRefSchema),
   revisionId: ContentIdSchema,
+  savedAt: Schema.DateTimeUtcFromString.pipe(Schema.toEncoded, Schema.optionalKey),
   sequence: version,
   variantId: ContentIdSchema,
 });
@@ -103,8 +112,20 @@ const publicationTarget = {
   variantId: ContentIdSchema,
 } as const;
 
-export const PublishRevisionPayloadSchema = Schema.Struct({ ...publicationTarget, revisionId: ContentIdSchema });
+const addressedPage = Schema.Struct({ expectedVersion: ExpectedVersionSchema, slug: PageSlugSchema });
+export const PageAddressSwitchSchema = Schema.Struct({
+  destination: addressedPage,
+  language: ContentLanguageSchema,
+  source: Schema.optionalKey(addressedPage),
+});
+
+export const PublishRevisionPayloadSchema = Schema.Struct({
+  ...publicationTarget,
+  pageAddress: Schema.optionalKey(PageAddressSwitchSchema),
+  revisionId: ContentIdSchema,
+});
 export const PublishRevisionResultSchema = Schema.Struct({
+  addressVersion: Schema.optionalKey(version),
   /** Absent when the revision already was the published one, so nothing was recorded. */
   changePosition: Schema.optionalKey(ChangePositionSchema),
   contentId: ContentIdSchema,

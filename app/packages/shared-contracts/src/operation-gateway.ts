@@ -135,7 +135,9 @@ const recoveringAcrossDeploys = <Success, Failure>(once: Effect.Effect<Success, 
     error: Failure,
     round: number,
   ): Effect.Effect<Success, Failure | DocumentCompositionRevisionError> => {
-    if (!('document' in globalThis)) {
+    // A commit-indeterminate Action also returns 503. Its contract requires
+    // resolution through governed reads before any further command.
+    if (!('document' in globalThis) || (Predicate.hasProperty(error, 'retryCommand') && error.retryCommand === false)) {
       return Effect.fail(error);
     }
     if (round >= RECOVERY_ROUNDS) {

@@ -24,6 +24,7 @@ export const PublishRevisionActionForbiddenProblemSchema = makeProblemDetailsSch
   403,
   {
     code: Schema.Literals([
+      'content_context_forbidden',
       'action_approval_required',
       'action_permission_denied',
       'module_state_denied',
@@ -41,7 +42,15 @@ export const PublishRevisionActionNotFoundProblemSchema = makeProblemDetailsSche
 export const PublishRevisionActionConflictProblemSchema = makeProblemDetailsSchema(
   'PublishRevisionActionConflictProblem',
   409,
-  { code: Schema.Literals(['action_request_hash_conflict', 'action_invocation_state_invalid', 'stale_version']) },
+  {
+    code: Schema.Literals([
+      'action_request_hash_conflict',
+      'action_invocation_state_invalid',
+      'page_address_occupied',
+      'page_address_reserved',
+      'stale_version',
+    ]),
+  },
 );
 export const PublishRevisionActionIneligibleProblemSchema = makeProblemDetailsSchema(
   'PublishRevisionActionIneligibleProblem',

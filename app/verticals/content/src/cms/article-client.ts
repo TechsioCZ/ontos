@@ -1,3 +1,6 @@
+import { SubjectKeySchema } from '@app/content-contracts/subject';
+import type { PageAddressSwitchSchema } from '../../shared/action-contracts.ts';
+import { pageRouteBlocked } from '../../shared/page-address.ts';
 import type { PreparedImage } from './media/upload.ts';
 import { isEditorialKind } from '@app/content-contracts/content';
 import type { EditorialKind } from '@app/content-contracts/content';
@@ -27,7 +30,8 @@ import { executeWithdrawPublication } from '../api/withdraw-publication-action-c
 import {
   ARTICLE_KIND,
   articleSlugForVariant,
-  articleSlugOfSelections,
+  editorialSelection,
+  articleSlugOfUseKey,
   articleStatusOf,
   articleUseKey,
   prefixFor,
@@ -39,7 +43,17 @@ import type { ArticleDraft, ArticleSelectionState, ArticleStatus, ArticleVariant
 
 const TENANT_TARGET = { kind: 'TENANT' } as const;
 
-export const ArticleFailureSchema = Schema.Literals(['forbidden', 'conflict', 'invalid', 'notFound', 'unavailable']);
+export const ArticleFailureSchema = Schema.Literals([
+  'forbidden',
+  'conflict',
+  'invalid',
+  'notFound',
+  'unavailable',
+  'occupied',
+  'publicationUnknown',
+  'newerEdits',
+  'reserved',
+]);
 /** What staff need to know about a failed call: never the raw transport or problem. */
 export type ArticleFailure = typeof ArticleFailureSchema.Type;
 
@@ -60,6 +74,12 @@ const statusAndCodeOf = <E extends object>(error: E) => ({
 
 const failureOf = <E extends object>(error: E): ArticleFailure => {
   const { code, status } = statusAndCodeOf(error);
+  if (code === 'page_address_occupied') {
+    return 'occupied';
+  }
+  if (code === 'page_address_reserved') {
+    return 'reserved';
+  }
   if (status === 401 || status === 403 || DENIED_CODES.has(code)) {
     return 'forbidden';
   }
@@ -93,6 +113,7 @@ type DetailVariant = ContentManagementDetailResponse['variants'][number];
 type ListedContent = ContentManagementListResponse['contents'][number];
 
 const variantOfDetail = (variant: DetailVariant): ArticleVariantState => ({
+  draftSlug: variant.draftSlug ?? null,
   headRevisionId: variant.headRevisionId ?? null,
   language: variant.language,
   publication: {
@@ -114,7 +135,7 @@ const tenantSelections = (
   detail: Pick<ContentManagementDetailResponse, 'selections'>,
 ): readonly ArticleSelectionState[] =>
   Arr.filterMap(detail.selections, (selection) =>
-    selection.target.kind === 'TENANT'
+    selection.target.kind === 'TENANT' && selection.use.subject === undefined
       ? Result.succeed({
           language: selection.language,
           target: selection.target,
@@ -130,9 +151,12 @@ const loadDetail = Effect.fn('ArticleClient.loadDetail')(function* loadDetailOf(
   return yield* executeContentManagementDetail({ contentId }, requestCorrelation);
 });
 
-const loadHistory = Effect.fn('ArticleClient.loadHistory')(function* loadHistoryOf(contentId: string) {
+const loadHistory = Effect.fn('ArticleClient.loadHistory')(function* loadHistoryOf(
+  contentId: string,
+  afterPosition: number,
+) {
   const requestCorrelation = yield* token('content:article-history');
-  return yield* executeContentHistory({ contentId }, requestCorrelation);
+  return yield* executeContentHistory({ contentId, ...(afterPosition > 0 && { afterPosition }) }, requestCorrelation);
 });
 
 const loadPreview = Effect.fn('ArticleClient.loadPreview')(function* loadPreviewOf(
@@ -147,6 +171,13 @@ const loadPreview = Effect.fn('ArticleClient.loadPreview')(function* loadPreview
   );
 });
 
+const publicationHistory = (contentId: string) =>
+  Stream.paginate(0, (after: number) =>
+    loadHistory(contentId, after).pipe(
+      Effect.map(({ events, nextAfterPosition }) => [events, Option.fromUndefinedOr(nextAfterPosition)] as const),
+    ),
+  ).pipe(Stream.runCollect);
+
 /** One article's saved texts: the head revision of each Tenant variant that has one, with its activity. */
 interface ArticleRead {
   readonly documents: ReadonlyMap<string, ContentDocument>;
@@ -160,7 +191,9 @@ interface ArticleRead {
 }
 
 const readArticle = Effect.fn('ArticleClient.readArticle')(function* readArticleOf(contentId: string) {
-  const [detail, history] = yield* Effect.all([loadDetail(contentId), loadHistory(contentId)], { concurrency: 2 });
+  const [detail, history] = yield* Effect.all([loadDetail(contentId), publicationHistory(contentId)], {
+    concurrency: 2,
+  });
   if (!isEditorialKind(detail.kind) || detail.subject !== undefined) {
     return yield* Effect.fail({ status: 404 });
   }
@@ -176,7 +209,7 @@ const readArticle = Effect.fn('ArticleClient.readArticle')(function* readArticle
     { concurrency: 4 },
   );
   const found = Arr.getSomes(previews);
-  const publishedAt = history.events.flatMap((event) =>
+  const publishedAt = history.flatMap((event) =>
     event.type === 'PUBLICATION' && event.kind === 'PUBLISHED' ? [event.recordedAt] : [],
   );
   return {
@@ -186,7 +219,7 @@ const readArticle = Effect.fn('ArticleClient.readArticle')(function* readArticle
     lastChange: latestInstant([
       detail.createdAt,
       ...found.map(({ preview }) => preview.revision.createdAt),
-      ...history.events.map((event) => event.recordedAt),
+      ...history.map((event) => event.recordedAt),
     ]),
     lastPublishedAt: latestInstant(publishedAt),
     selections: tenantSelections(detail),
@@ -195,9 +228,11 @@ const readArticle = Effect.fn('ArticleClient.readArticle')(function* readArticle
   } satisfies ArticleRead;
 });
 
-export interface ArticleSummary {
+type EditorialAddresses = Pick<ArticleWorkspace, 'kind' | 'selections'>;
+
+export interface ArticleSummary extends EditorialAddresses {
   readonly contentId: string;
-  readonly kind: EditorialKind;
+  readonly language: string;
   readonly lastChange: Option.Option<DateTime.Utc>;
   readonly slug: Option.Option<string>;
   readonly status: ArticleStatus;
@@ -215,12 +250,18 @@ const summaryOf = ({ contentId, internalName, kind, overview }: ListedContent): 
     Arr.findFirst(overview.variants, (variant) => variant.language === 'cs'),
     () => Arr.head(overview.variants),
   );
-  const language = Option.match(primary, { onNone: () => 'cs', onSome: (variant) => variant.language });
+  const preferred = Option.match(primary, { onNone: () => 'cs', onSome: (variant) => variant.language });
+  const selections = tenantSelections(overview);
+  const address = editorialSelection(selections, preferred, kind);
+  const slug = address.pipe(Option.flatMap((item) => articleSlugOfUseKey(item.useKey, kind)));
+  const language = Option.match(address, { onNone: () => preferred, onSome: (item) => item.language });
   return Option.some({
     contentId,
     kind,
+    language,
     lastChange: Option.some(overview.lastChangedAt),
-    slug: articleSlugOfSelections(tenantSelections(overview), language, kind),
+    selections,
+    slug,
     status: articleStatusOf(variants),
     title: primary.pipe(
       Option.flatMapNullishOr(({ title }) => title),
@@ -307,7 +348,7 @@ export const loadArticleEditor = (contentId: string, pages: boolean) =>
   );
 
 /** The slug an opened variant is addressed by, none when it has no blog use yet. */
-export const slugOfVariant = (workspace: ArticleWorkspace, variant: ArticleVariantState): Option.Option<string> =>
+export const slugOfVariant = (workspace: EditorialAddresses, variant: ArticleVariantState): Option.Option<string> =>
   articleSlugForVariant(workspace.selections, variant.variantId, variant.language, workspace.kind);
 
 const findSelection = Effect.fn('ArticleClient.findSelection')(function* findSelectionOf(
@@ -315,15 +356,22 @@ const findSelection = Effect.fn('ArticleClient.findSelection')(function* findSel
   language: string,
 ) {
   const requestCorrelation = yield* token('content:selection-read');
-  const response = yield* executeContentSelectionList({ language, target: TENANT_TARGET, useKey }, requestCorrelation);
+  const response = yield* executeContentSelectionList(
+    { language, subjectKey: SubjectKeySchema.make(''), target: TENANT_TARGET, useKey },
+    requestCorrelation,
+  );
   return Arr.findFirst(
     response.selections,
     (selection) =>
-      selection.use.useKey === useKey && selection.language === language && selection.target.kind === 'TENANT',
+      selection.use.subject === undefined &&
+      selection.use.useKey === useKey &&
+      selection.language === language &&
+      selection.target.kind === 'TENANT',
   );
 });
 
 export interface SaveArticleDraftInput {
+  readonly addressOnly?: boolean;
   readonly draft: ArticleDraft;
   readonly language: string;
   readonly workspace: ArticleWorkspace;
@@ -331,7 +379,7 @@ export interface SaveArticleDraftInput {
 
 export interface SavedArticle {
   readonly draft: ArticleDraft;
-  readonly savedAt: DateTime.Utc;
+  readonly savedAt: Option.Option<DateTime.Utc>;
   readonly submitted: ArticleDraft;
   readonly variant: ArticleVariantState;
   readonly workspace: ArticleWorkspace & { readonly contentId: string };
@@ -371,7 +419,7 @@ const unsetSelection = Effect.fn('ArticleClient.unsetSelection')(function* unset
 
 /** The article's blog use in this language names this variant, and no other blog use of it does. */
 const selectEditorialUse = Effect.fn('ArticleClient.selectEditorialUse')(function* selectEditorialUseOf(
-  workspace: ArticleWorkspace,
+  workspace: EditorialAddresses,
   variant: ArticleVariantState,
   slug: string,
 ) {
@@ -419,7 +467,7 @@ type ActionAuth = Effect.Success<ReturnType<typeof actionAuth>>;
 
 const rejected = <E extends object>(error: E) => {
   const { code, status } = statusAndCodeOf(error);
-  return status === 400 || status === 422 || CONFLICT_CODES.has(code);
+  return status === 400 || status === 403 || status === 422 || CONFLICT_CODES.has(code);
 };
 
 const createVariant = (workspace: SavedArticle['workspace'], language: string) => (auth: ActionAuth) =>
@@ -467,10 +515,10 @@ const saveRevision =
             }
             savedDraft = withArticleImage(resolved, 'coverImage', { alt: cover.alt, assetRef: saved.coverAssetRef });
           }
-          const next = { ...variant, headRevisionId: saved.revisionId };
+          const next = { ...variant, draftSlug: payload.pageAddress?.slug ?? null, headRevisionId: saved.revisionId };
           return {
             draft: savedDraft,
-            savedAt: yield* DateTime.now,
+            savedAt: Option.fromNullishOr(saved.savedAt).pipe(Option.flatMap(DateTime.make)),
             submitted: draft,
             variant: next,
             workspace: {
@@ -560,7 +608,7 @@ export const articleSaveSession = () => {
       const confirmed = yield* pending;
       advance(confirmed);
       if ('workspace' in confirmed && confirmed.variant.language === language) {
-        return;
+        return confirmed;
       }
     }
     const existing = resolveImages(draft);
@@ -584,7 +632,7 @@ export const articleSaveSession = () => {
           ),
         ),
       );
-    } else if (internalName !== title) {
+    } else if (input.addressOnly !== true && internalName !== title) {
       advance(
         yield* step('rename-content', (auth) =>
           executeRenameContent(
@@ -609,50 +657,212 @@ export const articleSaveSession = () => {
     const resolved = needsUpload ? resolveImages(draft) : existing;
     const cover = draft.pendingCover;
     const document = needsUpload ? yield* revisionDocument(resolved) : checked;
+    const publicSlug = Option.getOrNull(slugOfVariant(workspace, variant));
+    const pageAddress =
+      kind === ARTICLE_KIND
+        ? undefined
+        : {
+            addressOnly: input.addressOnly ?? false,
+            ...Record.getSomes({ expectedDraftSlug: Option.fromNullishOr(variant.draftSlug) }),
+            ...(draft.slug.trim() !== publicSlug && { slug: draft.slug.trim() }),
+          };
     const payload = {
       contentId,
+      ...(pageAddress && { pageAddress }),
       document,
       variantId,
       ...(cover && { coverUpload: { alt: cover.alt, image: cover.file.image } }),
       ...Record.getSomes({ expectedHeadRevisionId: Option.fromNullOr(headRevisionId) }),
     };
-    advance(yield* step('save-revision', saveRevision({ ...input, workspace }, variant, resolved, payload)));
+    const saved = yield* step('save-revision', saveRevision({ ...input, workspace }, variant, resolved, payload));
+    if (!('workspace' in saved)) {
+      return yield* Effect.fail('unavailable' as const);
+    }
+    advance(saved);
+    return saved;
   });
   return { hasPending: () => pending !== null, resolveImages, saveArticleDraft };
 };
 
-/** Publishes the variant's head revision; already published as it is, nothing is sent. */
-export const publishVariant = Effect.fn('ArticleClient.publishVariant')(function* publishVariantOf(
+type AddressSwitch = typeof PageAddressSwitchSchema.Type;
+
+export const checkPageAddress = Effect.fn('ArticleClient.checkPageAddress')(function* checkPageAddressOf(
+  workspace: EditorialAddresses,
+  variant: ArticleVariantState,
+  slug: string,
+) {
+  const prior = Option.getOrUndefined(slugOfVariant(workspace, variant));
+  if (pageRouteBlocked(slug, prior)) {
+    return yield* Effect.fail('reserved' as const);
+  }
+  const source = workspace.selections.find(
+    (item) =>
+      item.variantId === variant.variantId &&
+      item.language === variant.language &&
+      item.useKey === articleUseKey(prior ?? '', workspace.kind),
+  );
+  const destination = yield* findSelection(articleUseKey(slug, workspace.kind), variant.language).pipe(
+    Effect.mapError(failureOf),
+  );
+  const row = Option.getOrNull(destination);
+  if (row?.choice === 'NONE' || (row?.choice === 'VARIANT' && row.variantId !== variant.variantId)) {
+    return yield* Effect.fail('occupied' as const);
+  }
+  return {
+    destination: { expectedVersion: row?.version ?? 0, slug },
+    language: variant.language,
+    ...(prior !== undefined && source !== undefined && { source: { expectedVersion: source.version, slug: prior } }),
+  } satisfies AddressSwitch;
+});
+
+// The detail read observes publication and selections at one change position. Do not
+// refresh the editable documents or advance a local head to another editor's revision.
+const reconcilePublication = Effect.fn('ArticleClient.reconcilePublication')(function* reconcile(
   contentId: string,
   variant: ArticleVariantState,
+  address: AddressSwitch | undefined,
+  expectedKey: string | undefined,
+) {
+  const unknown = 'publicationUnknown' as const;
+  const refreshed = yield* Effect.result(loadDetail(contentId));
+  if (Result.isFailure(refreshed)) {
+    return yield* Effect.fail(unknown);
+  }
+  const detail = refreshed.success;
+  const current = tenantVariants(detail).find(
+    (item) => item.variantId === variant.variantId && item.language === variant.language,
+  );
+  const selections = tenantSelections(detail).filter(
+    (item) => item.variantId === variant.variantId && item.language === variant.language,
+  );
+  const destination = selections.find((item) => item.useKey === expectedKey);
+  const prior = address?.source;
+  if (
+    detail.contentId !== contentId ||
+    current?.publication.state !== 'PUBLISHED' ||
+    current.publication.publishedRevisionId !== variant.headRevisionId ||
+    (expectedKey !== undefined && destination === undefined) ||
+    (prior !== undefined &&
+      (detail.nextAfterSelectionId !== undefined || selections.some((item) => item.useKey === `page-${prior.slug}`)))
+  ) {
+    return yield* Effect.fail(unknown);
+  }
+  return {
+    addressVersion: destination?.version,
+    changePosition: null,
+    published: { ...variant, draftSlug: null, publication: current.publication },
+  };
+});
+
+const publishVariant = Effect.fn('ArticleClient.publishVariant')(function* publishVariantOf(
+  contentId: string,
+  variant: ArticleVariantState,
+  pageAddress?: AddressSwitch,
+  expectedKey?: string,
 ) {
   const { headRevisionId, publication } = variant;
   if (
     headRevisionId === null ||
-    (publication.state === 'PUBLISHED' && publication.publishedRevisionId === headRevisionId)
+    (pageAddress === undefined &&
+      publication.state === 'PUBLISHED' &&
+      publication.publishedRevisionId === headRevisionId)
   ) {
-    return variant;
+    return { changePosition: null, published: variant };
   }
   const auth = yield* actionAuth('publish-revision');
-  const published = yield* executePublishRevision(
+  const reply = yield* executePublishRevision(
     {
       contentId,
       expectedPublicationVersion: publication.version,
+      ...(pageAddress && { pageAddress }),
       revisionId: headRevisionId,
       variantId: variant.variantId,
     },
     auth.requestCorrelation,
     { idempotencyKey: auth.idempotencyKey },
-  ).pipe(Effect.flatMap(committed));
+  ).pipe(Effect.flatMap(committed), Effect.result);
+  if (Result.isFailure(reply)) {
+    const { code, status } = statusAndCodeOf(reply.failure);
+    if (code === 'action_already_committed' || status === 0 || status >= 500) {
+      return yield* reconcilePublication(contentId, variant, pageAddress, expectedKey);
+    }
+    return yield* Effect.fail(failureOf(reply.failure));
+  }
+  const result = reply.success;
+  if (pageAddress !== undefined && result.addressVersion === undefined) {
+    return yield* reconcilePublication(contentId, variant, pageAddress, expectedKey);
+  }
   return {
-    ...variant,
-    publication: {
-      publishedRevisionId: published.revisionId,
-      state: 'PUBLISHED',
-      version: published.publicationVersion,
-    },
-  } satisfies ArticleVariantState;
-}, Effect.mapError(failureOf));
+    addressVersion: result.addressVersion,
+    changePosition: result.changePosition ?? null,
+    published: {
+      ...variant,
+      draftSlug: null,
+      publication: {
+        publishedRevisionId: result.revisionId,
+        state: 'PUBLISHED',
+        version: result.publicationVersion,
+      },
+    } satisfies ArticleVariantState,
+  };
+});
+
+const publishPage = Effect.fn('ArticleClient.publishPage')(function* publishPageOf(
+  workspace: EditorialAddresses,
+  contentId: string,
+  variant: ArticleVariantState,
+  slug: string,
+) {
+  const changed = !Option.contains(slugOfVariant(workspace, variant), slug);
+  const address = changed ? yield* checkPageAddress(workspace, variant, slug) : undefined;
+  const key = articleUseKey(slug, workspace.kind);
+  const { addressVersion, changePosition, published } = yield* publishVariant(contentId, variant, address, key);
+  const selections =
+    addressVersion === undefined
+      ? workspace.selections
+      : [
+          ...workspace.selections.filter(
+            (item) =>
+              item.variantId !== variant.variantId ||
+              item.language !== variant.language ||
+              (item.useKey !== key && item.useKey !== articleUseKey(address?.source?.slug ?? '', workspace.kind)),
+          ),
+          {
+            language: variant.language,
+            target: TENANT_TARGET,
+            useKey: key,
+            variantId: variant.variantId,
+            version: addressVersion,
+          },
+        ];
+  return { changePosition, published, selections };
+});
+
+const publicationDates = Effect.fn('ArticleClient.publicationDates')(function* dates(
+  contentId: string,
+  changePosition: number | null,
+  published: ArticleVariantState,
+) {
+  const events = yield* (
+    changePosition === null
+      ? publicationHistory(contentId)
+      : loadHistory(contentId, changePosition - 1).pipe(Effect.map((history) => history.events))
+  ).pipe(Effect.orElseSucceed(() => []));
+  return {
+    at: latestInstant(
+      events.flatMap((event) =>
+        event.type === 'PUBLICATION' &&
+        event.kind === 'PUBLISHED' &&
+        event.variantId === published.variantId &&
+        event.revisionId === published.publication.publishedRevisionId &&
+        (changePosition === null || event.changePosition === changePosition)
+          ? [event.recordedAt]
+          : [],
+      ),
+    ),
+    lastChange: latestInstant(events.map((event) => event.recordedAt)),
+  };
+});
 
 export const publishArticle = Effect.fn('ArticleClient.publishArticle')(function* publishArticleOf(
   workspace: ArticleWorkspace,
@@ -660,15 +870,28 @@ export const publishArticle = Effect.fn('ArticleClient.publishArticle')(function
   variant: ArticleVariantState,
   slug: string,
 ) {
-  const published = yield* publishVariant(contentId, variant);
-  const selection = yield* selectEditorialUse(workspace, published, slug).pipe(Effect.mapError(failureOf));
+  if (workspace.kind !== ARTICLE_KIND) {
+    const page = yield* publishPage(workspace, contentId, variant, slug);
+    const dates = yield* publicationDates(contentId, page.changePosition, page.published);
+    const addressOnly = variant.publication.publishedRevisionId === variant.headRevisionId;
+    return { ...page, ...dates, addressFailure: null, at: addressOnly ? Option.none<DateTime.Utc>() : dates.at };
+  }
+  const { changePosition, published } = yield* publishVariant(contentId, variant);
+  const dates = yield* publicationDates(contentId, changePosition, published);
+  if (Option.contains(slugOfVariant(workspace, variant), slug)) {
+    return { addressFailure: null, ...dates, published, selections: workspace.selections };
+  }
+  const selection = yield* Effect.result(selectEditorialUse(workspace, published, slug));
+  if (Result.isFailure(selection)) {
+    return { addressFailure: failureOf(selection.failure), ...dates, published, selections: workspace.selections };
+  }
   const selections = [
     ...workspace.selections.filter(
       (item) => item.language !== variant.language || !item.useKey.startsWith(prefixFor(workspace.kind)),
     ),
-    selection,
+    selection.success,
   ];
-  return { at: yield* DateTime.now, published, selections };
+  return { addressFailure: null, ...dates, published, selections };
 });
 
 /** Withdraws the variant from the shop; a variant that is not published is left as it is. */
@@ -695,9 +918,17 @@ export const withdrawVariant = Effect.fn('ArticleClient.withdrawVariant')(functi
 export const toggleArticlePublication = (article: ArticleSummary) =>
   Effect.forEach(
     article.variants,
-    (variant) =>
-      article.status === 'published'
-        ? withdrawVariant(article.contentId, variant)
-        : publishVariant(article.contentId, variant),
+    (variant) => {
+      if (article.status === 'published') {
+        return withdrawVariant(article.contentId, variant);
+      }
+      if (article.kind === ARTICLE_KIND || variant.headRevisionId === null) {
+        return publishVariant(article.contentId, variant).pipe(Effect.map(({ published }) => published));
+      }
+      const slug = variant.draftSlug ?? Option.getOrNull(slugOfVariant(article, variant));
+      return slug === null
+        ? Effect.fail('invalid' as const)
+        : publishPage(article, article.contentId, variant, slug).pipe(Effect.map(({ published }) => published));
+    },
     { concurrency: 1 },
   );
