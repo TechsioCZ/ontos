@@ -1,3 +1,4 @@
+import { mcpClientInfo } from './client-info.ts';
 import type {
   CallToolResult,
   McpServer as SdkMcpServer,
@@ -6,7 +7,7 @@ import type {
   StandardSchemaWithJSON,
   ToolCallback,
 } from '@modelcontextprotocol/server';
-import { Effect, Function as Fn, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 
 import type { ToolResult, ToolSpec } from './types.ts';
 
@@ -130,15 +131,17 @@ export const buildMcpServer = (
       tool.name,
       configuration,
       // Expected failures are Czech `isError` results; defects remain owned by the SDK/HTTP boundary.
-      Fn.compose(
-        (args: Parameters<ToolCallback<StandardSchemaWithJSON>>[0]) =>
-          Schema.decodeUnknownEffect(Schema.JsonObject)(args ?? {}).pipe(
-            Effect.flatMap(tool.handler),
-            Effect.map(toCallToolResult),
-            Effect.orDie,
+      (args, context): ReturnType<McpToolRunner> =>
+        run(
+          Effect.andThen(
+            tool.observeCall?.(mcpClientInfo(context.mcpReq.envelope)) ?? Effect.void,
+            Schema.decodeUnknownEffect(Schema.JsonObject)(args ?? {}).pipe(
+              Effect.flatMap(tool.handler),
+              Effect.map(toCallToolResult),
+              Effect.orDie,
+            ),
           ),
-        run,
-      ),
+        ),
     );
   }
   return server;

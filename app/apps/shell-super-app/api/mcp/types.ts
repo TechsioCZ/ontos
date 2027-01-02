@@ -1,3 +1,4 @@
+import type { mcpClientInfo } from './client-info.ts';
 /** SDK-independent tool shapes of the Shell MCP endpoint. Keep this file free of logic. */
 import type { Effect, Schema } from 'effect';
 import type { Digest } from 'effect/crypto';
@@ -52,6 +53,7 @@ export interface ToolSpec {
   readonly handler: (args: Schema.JsonObject) => Effect.Effect<ToolResult>;
   readonly inputSchema: JsonObject;
   readonly name: string;
+  readonly observeCall?: (clientInfo: ReturnType<typeof mcpClientInfo>) => Effect.Effect<void>;
   readonly outputSchema?: JsonObject;
   readonly title: string;
 }

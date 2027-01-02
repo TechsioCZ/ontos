@@ -18,6 +18,14 @@ const typedVerificationFailed = () =>
   new AuthDatabaseVerificationError({
     reason: `Typed verification failed for one ${AUTH_SCHEMA_NAME} table`,
   });
+/** Without these triggers password changes and ended sessions would silently leave no event. */
+const SECURITY_TRIGGERS = [
+  'account.auth_staff_credential_changed',
+  'account.auth_staff_credential_lifecycle',
+  'account.auth_staff_credentials_truncated',
+  'session.auth_staff_session_lifecycle',
+  'session.auth_staff_sessions_truncated',
+];
 const SECURITY_TRAIL = `${AUTH_SCHEMA_NAME}.staff_security_events`;
 
 const verification = Effect.gen(function* verifyAuthDatabase() {
@@ -51,6 +59,25 @@ const verification = Effect.gen(function* verifyAuthDatabase() {
   if (access?.append_only !== true) {
     return yield* new AuthDatabaseVerificationError({
       reason: 'The runtime role must not read, change or delete staff security events',
+    });
+  }
+
+  const enabledTriggers = yield* database.executor
+    .execute<{ readonly name: string }>(
+      sql`
+        select relation.relname || '.' || trigger.tgname as name
+        from pg_catalog.pg_trigger as trigger
+        inner join pg_catalog.pg_class as relation on relation.oid = trigger.tgrelid
+        inner join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
+        where namespace.nspname = ${AUTH_SCHEMA_NAME} and trigger.tgenabled in ('O', 'A')
+      `,
+      'objects',
+    )
+    .pipe(Effect.mapError(typedVerificationFailed));
+  const missingTriggers = SECURITY_TRIGGERS.filter((name) => !enabledTriggers.some((trigger) => trigger.name === name));
+  if (missingTriggers.length > 0) {
+    return yield* new AuthDatabaseVerificationError({
+      reason: `Staff security triggers are missing or disabled: ${missingTriggers.join(', ')}`,
     });
   }
 

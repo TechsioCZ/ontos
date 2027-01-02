@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { Context, Effect, Layer } from 'effect';
 
+import { attributedEvidence, CurrentRequestEvidence } from '../http/request-evidence.ts';
 import { CoreDatabase } from '../db/client.ts';
 import { auditEvents } from '../db/schema.ts';
 import { oauthAuthenticationAuditRow } from './oauth-authentication-audit-contract.ts';
@@ -29,13 +30,19 @@ export const OAuthAuthenticationAuditLive = Layer.effect(
       record: Effect.fn('OAuthAuthenticationAudit.record')(
         function* record(observation: OAuthAuthenticationObservation) {
           const row = yield* oauthAuthenticationAuditRow(observation);
+          const requestEvidence = attributedEvidence(yield* CurrentRequestEvidence, {
+            authMethod: row.authMethod,
+            connection: observation.grant,
+          });
           yield* executor.transaction(
             Effect.fn('OAuthAuthenticationAudit.transaction')(function* recordScoped(transaction) {
               // Native server observation scope, not an invented authenticated principal or a global RLS bypass.
               yield* transaction.execute(
                 sql`select set_config('ontos.tenant_id', ${row.tenantId}, true), set_config('ontos.legal_entity_id', ${row.legalEntityId}, true)`,
               );
-              yield* transaction.insert(auditEvents).values(row);
+              yield* transaction
+                .insert(auditEvents)
+                .values({ ...row, evidenceJson: { ...row.evidenceJson, requestEvidence } });
             }),
           );
         },

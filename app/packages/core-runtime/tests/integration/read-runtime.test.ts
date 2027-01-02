@@ -190,7 +190,7 @@ it.layer(NodeCrypto.layer.pipe(Layer.provideMerge(NodeServices.layer)), { exclud
             outcome: 'allowed',
             outcome_code: 'read_allowed',
             query_hash: null,
-            request_evidence: requestEvidence,
+            request_evidence: { ...requestEvidence, authMethod: 'system' },
             result_count: 1,
           },
         ]);

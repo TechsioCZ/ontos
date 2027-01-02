@@ -1,9 +1,11 @@
+import type { mcpClientInfo } from './client-info.ts';
 /**
  * Shell MCP HTTP ingress. Every request authenticates a live connection; a request that needs the connection's tools
  * also describes its authority, live. SDK callbacks borrow only that request's services and its resolved principal.
  * No grant, request identity or mutable authority is retained across requests.
  */
-import { ActionTransportMetadataSchema } from '@app/core-runtime';
+import { ActionTransportMetadataSchema, OAuthAuthenticationAudit } from '@app/core-runtime';
+import { CurrentRequestEvidence } from '@app/core-runtime/http/request-evidence';
 import { Context, Effect, Option, Predicate, Schema } from 'effect';
 import { Digest } from 'effect/crypto';
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';
@@ -39,7 +41,7 @@ const describeConnection = Effect.fn('Mcp.describeConnection')(function* describ
 });
 
 const refusalOf = (cause: unknown) =>
-  Effect.logWarning('MCP authentication failed', cause).pipe(
+  Effect.logWarning('MCP authentication failed').pipe(
     Effect.as(Predicate.isTagged(cause, 'ConnectionUnauthorized') ? ('invalid' as const) : ('unavailable' as const)),
   );
 
@@ -108,6 +110,36 @@ const endpointConfig = loadOAuthServerConfig.pipe(
   })),
 );
 
+export const toolObserver = Effect.fnUntraced(function* toolObserver(live: LiveGrant) {
+  const audit = yield* OAuthAuthenticationAudit;
+  const evidence = yield* CurrentRequestEvidence;
+  return (name: string) => (clientInfo: ReturnType<typeof mcpClientInfo>) => {
+    if (evidence?.version !== 2 || evidence.mcp === undefined) {
+      return Effect.void;
+    }
+
+    const tool = { ...evidence.mcp, name: name.slice(0, 200) };
+    const mcp = clientInfo === null ? tool : { ...tool, clientInfo };
+    return audit
+      .record({
+        authBindingId: live.grant.authBindingId,
+        authMethod: 'oauth_connection',
+        eventType: 'authn.connector_exchange',
+        evidence: { operation: 'mcp_tool' },
+        grant: live.grant,
+        outcome: 'succeeded',
+        outcomeCode: 'connector_exchange',
+        principalId: live.grant.actingPrincipalId,
+      })
+      .pipe(
+        Effect.updateService(CurrentRequestEvidence, () => ({ ...evidence, mcp })),
+        Effect.catchTag('OAuthAuthenticationAuditUnavailable', () =>
+          Effect.logError('MCP tool observation was not recorded'),
+        ),
+      );
+  };
+});
+
 const authenticate = Effect.fn('Mcp.authenticateRequest')(function* authenticateRequest(token: string) {
   const readIdentity = yield* Effect.serviceOption(AgentReadRequestIdentity);
   if (Option.isNone(readIdentity)) {
@@ -131,6 +163,7 @@ const authenticate = Effect.fn('Mcp.authenticateRequest')(function* authenticate
     AgentReadRequestIdentity,
     readIdentity.value,
   );
+  const observeTool = yield* toolObserver(checked.live);
   const tools = timedDescription(describeConnection(checked.live)).pipe(
     Effect.map(([{ catalog, installed, live }, timing]): McpConnectionTools => {
       const principal = connectionPrincipalContext(live);
@@ -191,7 +224,7 @@ const authenticate = Effect.fn('Mcp.authenticateRequest')(function* authenticate
           digest,
           prmUrl: endpoint.prmUrl,
           publicOrigin: endpoint.publicOrigin,
-        }),
+        }).map((tool) => ({ ...tool, observeCall: observeTool(tool.name) })),
       };
     }),
     Effect.matchEffect({

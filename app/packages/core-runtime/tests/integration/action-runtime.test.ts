@@ -800,10 +800,10 @@ const testProgram2 = Effect.fn(function* integrationProgram4() {
 
       expect(result.value).toBe('committed');
       expect(states).toHaveLength(1);
-      expect(invocations[0]?.requestEvidence).toEqual(requestEvidence);
+      expect(invocations[0]?.requestEvidence).toEqual({ ...requestEvidence, authMethod: 'session' });
       expect(
         accesses.find((row) => row.actionInvocationId === invocations[0]?.actionInvocationId)?.requestEvidence,
-      ).toEqual(requestEvidence);
+      ).toEqual({ ...requestEvidence, authMethod: 'session' });
       expect(invocations[0]?.status).toBe('succeeded');
       expect(invocations[0]?.completedAt).toBeTruthy();
       expect(invocations[0]?.committedReplyJson).toEqual({

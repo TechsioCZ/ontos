@@ -1,3 +1,4 @@
+import { RefusalObserver } from './db/access-refusals.ts';
 import { apiKey } from '@better-auth/api-key';
 import { betterAuth } from 'better-auth/minimal';
 import { isAPIError } from 'better-auth/api';
@@ -500,10 +501,13 @@ export const makeApiKeyService = Effect.fn('ApiKeyService.make')(function* makeS
         .limit(1)
         .pipe(Effect.mapError(unavailable), apiKeyExternalTimeout);
       if (record === undefined || record.enabled === false) {
+        const missing = rawKey.trim() === '' ? 'api_key_malformed' : 'api_key_unknown';
+        (yield* RefusalObserver)(record === undefined ? missing : 'api_key_revoked');
         return yield* invalid();
       }
       const now = yield* Clock.currentTimeMillis;
       if (record.expiresAt !== null && record.expiresAt.getTime() <= now) {
+        (yield* RefusalObserver)('api_key_expired');
         return yield* invalid();
       }
       return { expiresAt: record.expiresAt?.getTime() ?? null, providerKeyId: record.id };
