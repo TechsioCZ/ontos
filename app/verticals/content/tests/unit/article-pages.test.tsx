@@ -1447,14 +1447,44 @@ it.live('recovery of an older page revision does not publish over edits or forge
   }),
 );
 
-it.live('an inline image alone makes a published page eligible for a new revision', () =>
+it.live('publishes a new inline image once and preserves its revision when only the address changes', () =>
   Effect.gen(function* inlineOnly() {
+    const page = found(uuid(3));
+    page.slug = 'puvodni';
     yield* mountLegalPage;
     yield* chooseImage('drop', 'Detail');
-    yield* acted(() => buttons(editor('actions.publish'))[0]?.click());
+    const publishLabel = editor('actions.publish');
+    yield* acted(() => buttons(publishLabel)[0]?.click());
     yield* networkIdle;
     expect(payloadOf('save-revision')).toMatchObject({ pageAddress: { addressOnly: false } });
-    expect(found(uuid(3)).publishedRevision).toBe(NEW_REVISION);
+    expect(page.publishedRevision).toBe(NEW_REVISION);
+    expect(buttons(publishLabel)[0]?.disabled).toBe(true);
+
+    const changeAlt = (alt: string) =>
+      Effect.gen(function* changeInlineAlt() {
+        yield* acted(() => buttons('Upravit obrázek')[0]?.click());
+        yield* typeInto('input[id$="-alt"]', alt);
+        yield* acted(() => buttons('Uložit změny')[0]?.click());
+        yield* waitUntil(() => document.querySelector('figure img')?.getAttribute('alt') === alt);
+      });
+    yield* changeAlt('Jiný detail');
+    expect(buttons(publishLabel)[0]?.disabled).toBe(false);
+    yield* changeAlt('Detail');
+    expect(buttons(publishLabel)[0]?.disabled).toBe(true);
+
+    yield* typeInto('#article-slug', 'nova');
+    yield* acted(() => buttons(publishLabel)[0]?.click());
+    yield* networkIdle;
+    expect(sent()).toEqual([
+      'upload-article-image',
+      'save-revision',
+      'publish-revision',
+      'save-revision',
+      'publish-revision',
+    ]);
+    expect(calls.at(-2)?.payload).toMatchObject({ pageAddress: { addressOnly: true, slug: 'nova' } });
+    expect(calls.at(-1)?.payload).toMatchObject({ revisionId: NEW_REVISION });
+    expect(page.slug).toBe('nova');
   }),
 );
 

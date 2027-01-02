@@ -298,7 +298,8 @@ const publicationState = (state: EditorState, draft: ArticleDraft, variant: Arti
   const baseline = state.savedDrafts[language];
   const hasRevision = variant !== null && variant.headRevisionId !== null;
   const slug = draft.slug.trim();
-  const documentSaved = baseline !== undefined && (baseline === draft || sameDocument(baseline, draft));
+  const documentSaved =
+    baseline !== undefined && (baseline === draft || sameDocument(baseline, state.saver.resolveImages(draft)));
   const saved = pages ? documentSaved && baseline?.slug.trim() === slug : baseline === draft;
   const addressChanged = variant !== null && !Option.contains(slugOfVariant(workspace, variant), slug);
   const unpublished = hasRevision && variant.headRevisionId !== variant.publication.publishedRevisionId;
