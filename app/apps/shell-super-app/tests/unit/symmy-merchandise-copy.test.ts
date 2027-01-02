@@ -943,6 +943,8 @@ const ledgerOf = () => {
   let rows: readonly LedgerRow[] = [];
   /** The one standing write of each product; a new `sentId` each time it is kept. */
   const sent = new Map<string, SymmySentCopy>();
+  /** Every product has a standing write of an earlier run that says the same. */
+  let isKeptBefore = false;
   /** When the last write of each product was kept, counted in calls: answered or not. */
   const keptAt = new Map<string, number>();
   /** When a write nothing else asks for makes its product due by itself, and how often it did in a row. */
@@ -1021,7 +1023,8 @@ const ledgerOf = () => {
   const send = ({ attempt, catalogProductId }: LedgerCopy) => {
     assert.isOk(attempt);
     assert.isDefined(catalogProductId);
-    const standing = sent.get(catalogProductId)?.attempt;
+    const earlier = isKeptBefore ? { ...attempt, id: `earlier-${attempt.id}` } : undefined;
+    const standing = sent.get(catalogProductId)?.attempt ?? earlier;
     ids += 1;
     const write = {
       attempt: standing?.digest === attempt.digest ? standing : attempt,
@@ -1235,6 +1238,12 @@ const ledgerOf = () => {
       ),
     ),
     unchecked: () => count('due', true),
+    /** An earlier run kept the write of every product and did not send it. */
+    keptBefore: () => {
+      isKeptBefore = true;
+    },
+    /** How many products ever had a write kept. */
+    everKept: () => keptAt.size,
     /** How much accepted stock a copy failed to bring to the shop. */
     stockFailed: () => rows.filter(({ heldAt, stock, tries }) => stock && heldAt === undefined && tries > 0).length,
     /** How much accepted stock waits for a change of its source. */
@@ -1939,8 +1948,8 @@ it.effect(
         }).pipe(Effect.repeat({ times: 150 }));
         const checked = new Set(codesOf(owners.writes));
         expect(checked.size).toBeGreaterThan(20);
-        // One run a minute of at most 34 writes, so the import keeps most of the shop's only write lane.
-        expect(owners.sentTogether.length).toBeLessThanOrEqual(150 + 6 * 34);
+        // One run a minute of at most 20 writes, so the import keeps the shop's only write lane.
+        expect(owners.sentTogether.length).toBeLessThanOrEqual(150 + 6 * 20);
       }),
     );
   },
@@ -2245,7 +2254,7 @@ it.effect(
         Effect.gen(function* resumed() {
           yield* recoverSymmyCopies(owners.admission);
           yield* minutes(1);
-          // At most 100 products, then at least 5 seconds of rest: never more than 1,200 a minute.
+          // At most 44 products, then at least 5 seconds of rest.
           expect(owners.writes.length - before).toBeGreaterThan(60);
           yield* minutes(5);
           expect(new Set(codesOf(owners.writes)).size).toBe(1050);
@@ -2321,7 +2330,7 @@ it.effect(
       Effect.gen(function* busyShop() {
         yield* recoverSymmyCopies(owners.admission);
         yield* minutes(10);
-        // Unhindered it is 100 products a run; now it is two a minute, one at a time.
+        // Unhindered it is 44 products a run; now it is two a minute, one at a time.
         expect(owners.writes.length).toBeGreaterThan(10);
         expect(owners.writes.length).toBeLessThanOrEqual(20);
         expect(together).toBe(1);
@@ -3228,6 +3237,37 @@ it.effect(
   LONG_TEST_MS,
 );
 
+for (const { kept, name, products: most, writeMs, writes } of [
+  { kept: 44, name: 'new writes', products: 44, writeMs: 60, writes: 20 },
+  { kept: 44, name: 'writes an earlier run left', products: 20, writeMs: 60, writes: 20 },
+  { kept: 12, name: 'writes that are nearly slow', products: 11, writeMs: 1900, writes: 11 },
+]) {
+  it.effect(`makes no more writes in one run of checks than before, and keeps no others: ${name}`, () => {
+    const owners = ownersOf(ownedProducts(100));
+    owners.hooks.asked = (audience) => (audience === 'merchandise' ? Effect.sleep(writeMs) : Effect.void);
+    for (let index = 0; index < 100; index += 1) {
+      owners.ledger.priced(owners.productIdOf(index), true);
+    }
+    if (name === 'writes an earlier run left') {
+      owners.ledger.keptBefore();
+    }
+    return shellProcess(owners, () =>
+      Effect.gen(function* oneRun() {
+        yield* recoverSymmyCopies(owners.admission);
+        // The run is over, and the rest after it is not.
+        yield* seconds(writeMs === 60 ? 4 : 24);
+        expect(owners.sentTogether).toHaveLength(writes);
+        expect(owners.writes).toHaveLength(most);
+        expect(owners.ledger.everKept()).toBe(kept);
+        expect(owners.ledger.unchecked()).toBe(100 - most);
+        yield* minutes(15);
+        expect(new Set(codesOf(owners.writes)).size).toBe(100);
+        expect(owners.ledger.unchecked()).toBe(0);
+      }),
+    );
+  });
+}
+
 it.effect(
   'finds stock no record asks for within hours in a catalogue of 21,500 products, with a third of the time for it at most',
   () => {
@@ -3247,14 +3287,14 @@ it.effect(
     return shellProcess(owners, () =>
       Effect.gen(function* wholeCatalogue() {
         yield* recoverSymmyCopies(owners.admission);
-        // A tenth of the catalogue in a tenth of six hours.
-        yield* minutes(36);
+        // A tenth of the catalogue in a tenth of eight hours.
+        yield* minutes(48);
         expect(new Set(codesOf(owners.writes)).size).toBe(2150);
         expect(owners.ledger.unchecked()).toBe(0);
         expect(owners.ledger.waiting()).toEqual([]);
-        expect(working).toBeLessThan((36 * 60_000) / 2);
-        // 100 products are 12 writes of one and 22 of four.
-        expect(owners.sentTogether.length).toBeLessThanOrEqual(22 * 34);
+        expect(working).toBeLessThan((48 * 60_000) / 2);
+        // 44 products are 12 writes of one and 8 of four.
+        expect(owners.sentTogether.length).toBeLessThanOrEqual(49 * 20);
       }),
     );
   },

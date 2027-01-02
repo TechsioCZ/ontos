@@ -1626,6 +1626,21 @@ it.layer(NodeServices.layer)((suite) => {
         yield* admin.update(symmyShopCopies).set({ tries: 3 }).where(eq(symmyShopCopies.legalEntityId, legalEntityId));
         expect(yield* readAs(caller)).toEqual([]);
         expect(yield* counts).toMatchObject({ differing: 0, stockDue: 0, stockFailed: 0, stockHeld: 1 });
+        // Inventory never answered that import within the longest wait. Sent again, it asks anew: its stock waits for the
+        // answer as any other and is then copied, and nothing is left of the refusal.
+        const answerAs = (status: string) =>
+          admin.execute(sql`update core.action_invocations set status = ${status} where idempotency_key = ${effectId}`);
+        yield* admin.execute(sql`update symmy_integration.shop_copies set asked_at = now() - interval '2 days'
+          where tenant_id = ${tenantId}::uuid and legal_entity_id = ${legalEntityId}::uuid`);
+        yield* answerAs('running');
+        yield* attempt;
+        expect(yield* rows).toMatchObject([{ askedEffectId: effectId, reason: null, state: 'due', tries: 0 }]);
+        expect(yield* readAs(caller)).toMatchObject([{ kind: 'UNFINISHED' }]);
+        yield* answerAs('succeeded');
+        const [replayed] = yield* readAs(caller);
+        assert.isOk(replayed);
+        expect(replayed).toMatchObject({ codes: ['SKU-1'], kind: 'STOCK' });
+        yield* record({ codes: [], copyIds: replayed.copyIds, outcome: 'HELD', reason: 'NO_PRICE' });
         // A later count of the item is tried, and one record of the item is enough when it is refused too.
         yield* admin.execute(sql`insert into symmy_integration.shop_copies
           (tenant_id, principal_id, legal_entity_id, codes, admission_id, asked_effect_id, asked_at)

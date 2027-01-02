@@ -1460,13 +1460,19 @@ const isWithheld = (
  */
 const BUSY_WRITE_MS = 2000;
 const BUSY_WRITES = 2;
+/**
+ * What a run that only checks products may ask of Merchandise, whether or not an import runs: so many writes, a repeated
+ * one and one of several products alike, for so long together. A group the shop refuses as a whole is first sent one by one.
+ */
+const CHECK_WRITES = 20;
+const CHECK_WRITING_MS = 20_000;
 
 /**
  * One copy run; `copies` says what it left of each product, and `failedForThemselves` counts the writes that failed for
  * their product and not for the run. It selects its routes as a run of its own: the request whose admission it uses can
  * still be admitting other units. Every call, and so every write, is proved with the route its owner holds then: a
  * retired route or import stops the run's writes. A run that only `checks` products no change is known of writes one at
- * a time and ends once an owner is `busy`; any run ends when the shop answers nobody (`gaveUp`).
+ * a time and ends once an owner is `busy` or its CHECK_WRITES are made; any run ends when the shop answers nobody (`gaveUp`).
  * `unreached` holds the products it read and did not come to, or that another run has sent since.
  */
 const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<RecordFailure>(
@@ -1475,7 +1481,7 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
   checks: boolean,
   /** The names of the products to send last. */
   last: ReadonlySet<string>,
-  /** Keeps the writes before the first one is sent and answers what to send; nothing is sent when that fails. */
+  /** Keeps writes before the first of them is sent and answers what to send; none of them is sent when that fails. */
   remember: (
     wanted: ReadonlyMap<string, SymmyCopyAttempt>,
   ) => Effect.Effect<ReadonlyMap<string, SentWrite>, RecordFailure>,
@@ -1510,10 +1516,22 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
       commands.set(item.product.productRef.resourceId, command);
     }
   }
-  const writes =
-    commands.size === 0
-      ? new Map<string, SentWrite>()
-      : yield* remember(new Map([...commands].map(([productId, command]) => [productId, attemptOf(command, runId)])));
+  const commandFor = (item: SourceProduct | undefined) => commands.get(item?.product.productRef.resourceId ?? '');
+  let writes: ReadonlyMap<string, SentWrite> = new Map();
+  const keepWrites = Effect.fnUntraced(function* keepWrites(some: readonly SourceProduct[]) {
+    const wanted = new Map(
+      some.flatMap((item) => {
+        const command = commandFor(item);
+        return command === undefined ? [] : [[item.product.productRef.resourceId, attemptOf(command, runId)] as const];
+      }),
+    );
+    if (wanted.size > 0) {
+      writes = new Map([...writes, ...(yield* remember(wanted))]);
+    }
+  });
+  /** The products before this one have their writes kept: a check keeps only those it can still send. */
+  let reserved = checks ? 0 : products.length;
+  yield* keepWrites(products.slice(0, reserved));
   // The writes are proved with the products import route, selected now: still enrolled, still the same company.
   const write = yield* selectRoute(admission, 'productsBatch');
   if (write.tenantId !== tenantId || write.legalEntityId !== legalEntityId || !enrolledForImport(write)) {
@@ -1526,10 +1544,12 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
     ['REFUSED', 0],
   ]);
   const count = (outcome: string) => outcomes.set(outcome, (outcomes.get(outcome) ?? 0) + 1);
-  const pressure = { busy: false, slow: 0 };
+  const pressure = { busy: false, slow: 0, writes: 0, writingMs: 0 };
   /** What a write says of the shop: a failed one shows it busy, and so do slow ones in a row. */
-  const noteWrite = (isFailed: boolean, isSlow: boolean) => {
-    pressure.slow = isSlow ? pressure.slow + 1 : 0;
+  const noteWrite = (isFailed: boolean, ms: number, slowMs: number) => {
+    pressure.writes += 1;
+    pressure.writingMs += ms;
+    pressure.slow = ms > slowMs ? pressure.slow + 1 : 0;
     pressure.busy ||= isFailed || pressure.slow >= BUSY_WRITES;
   };
   /**
@@ -1541,7 +1561,8 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
     shop.answered ||= isAnswer;
     shop.unanswered = isAnswer ? 0 : shop.unanswered + sent;
   };
-  const isOver = () => (checks && pressure.busy) || shop.unanswered >= UNANSWERED_WRITES;
+  const isSpent = () => pressure.writes >= CHECK_WRITES || pressure.writingMs >= CHECK_WRITING_MS;
+  const isOver = () => (checks && (pressure.busy || isSpent())) || shop.unanswered >= UNANSWERED_WRITES;
   const unreached: ProductName[] = [];
   let failedForThemselves = 0;
   const refused: string[] = [];
@@ -1644,7 +1665,7 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
     );
     noteAnswer(isAnswer || result.outcome !== 'FAILED');
     shop.taken = result.outcome === 'FAILED' || result.outcome === 'WAITS' ? 0 : shop.taken + 1;
-    noteWrite(result.outcome === 'FAILED', (yield* Clock.currentTimeMillis) - askedAt > BUSY_WRITE_MS);
+    noteWrite(result.outcome === 'FAILED', (yield* Clock.currentTimeMillis) - askedAt, BUSY_WRITE_MS);
     settle(ready, result, ended);
   });
   /**
@@ -1674,7 +1695,7 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
     );
     // Every product of a group counts, so a shop that falls silent is sent no more of them than one by one.
     noteAnswer(isAnswer || answers !== 'FAILED', group.length);
-    noteWrite(answers === 'FAILED', (yield* Clock.currentTimeMillis) - askedAt > 2 * BUSY_WRITE_MS);
+    noteWrite(answers === 'FAILED', (yield* Clock.currentTimeMillis) - askedAt, 2 * BUSY_WRITE_MS);
     if (answers === 'FAILED' || answers === null) {
       shop.taken = 0;
       if (isAnswer) {
@@ -1703,16 +1724,11 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
   });
   let position = 0;
   /** A write no run has sent before: a kept one is repeated alone, as the very request it was. */
-  const newCommandOf = (item: SourceProduct | undefined) => {
-    const productId = item?.product.productRef.resourceId ?? '';
-    return writes.get(productId)?.attempt.id === runId ? commands.get(productId) : undefined;
-  };
-  /**
-   * How many products the next write takes: one, or as many new ones in a row as Merchandise takes together. A write
-   * sent before stays one of one product, and so does every write of a shop that has not shown it takes them.
-   */
-  const nextTogether = (): number => {
-    const command = isOver() || shop.taken < PROVEN_WRITES ? undefined : newCommandOf(products[position]);
+  const newCommandOf = (item: SourceProduct | undefined) =>
+    writes.get(item?.product.productRef.resourceId ?? '')?.attempt.id === runId ? commandFor(item) : undefined;
+  /** How many products in a row from there on Merchandise takes in one write, of those with such a command. */
+  const togetherFrom = (from: number, commandOf: typeof commandFor): number => {
+    const command = commandOf(products[from]);
     if (command === undefined) {
       return 1;
     }
@@ -1720,7 +1736,7 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
     let held = command.variants.length;
     let together = 1;
     while (together < SOURCE_UPSERT_GROUP_PRODUCTS) {
-      const next = newCommandOf(products[position + together]);
+      const next = commandOf(products[from + together]);
       held += next?.variants.length ?? 0;
       if (next === undefined || held > SOURCE_UPSERT_GROUP_VARIANTS || roots.has(rootOf(next))) {
         break;
@@ -1730,6 +1746,28 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
     }
     return together;
   };
+  /**
+   * How many products the next write takes: one, or as many new ones in a row as Merchandise takes together. A write
+   * sent before stays one of one product, and so does every write of a shop that has not shown it takes them.
+   */
+  const nextTogether = () => (isOver() || shop.taken < PROVEN_WRITES ? 1 : togetherFrom(position, newCommandOf));
+  /**
+   * Keeps the next writes of a check, no more than the run can still make: of one product each until the shop has shown
+   * it takes several. Of a run that is over, none: the rest of its products is only named as not come to.
+   */
+  const reserveNext = Effect.fnUntraced(function* reserveNext() {
+    if (isOver()) {
+      reserved = products.length;
+      return;
+    }
+    const isProven = shop.taken >= PROVEN_WRITES;
+    let left = Math.min(CHECK_WRITES - pressure.writes, isProven ? CHECK_WRITES : PROVEN_WRITES - shop.taken);
+    while (left > 0 && reserved < products.length) {
+      left -= commandFor(products[reserved]) === undefined ? 0 : 1;
+      reserved += isProven ? togetherFrom(reserved, commandFor) : 1;
+    }
+    yield* keepWrites(products.slice(position, reserved));
+  });
   const copyNext = Effect.fnUntraced(function* copyNext(together: number) {
     const from = position;
     position += together;
@@ -1745,13 +1783,16 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
       Effect.whileLoop({
         body: () => copyNext(1),
         step: EffectFunction.constVoid,
-        while: () => position < products.length && nextTogether() === 1,
+        while: () => position < reserved && nextTogether() === 1,
       }),
     { concurrency: TARGETED_WRITES, discard: true },
   );
   // A group goes alone, once every single write is answered: never more products are under way than one by one.
   yield* Effect.whileLoop({
     body: () => {
+      if (position === reserved) {
+        return reserveNext();
+      }
       const together = nextTogether();
       return together === 1 ? copyOneByOne : copyNext(together);
     },
@@ -2132,10 +2173,10 @@ const recordsOf = (
 };
 
 /**
- * The most products one run checks that no change is known of: as many as one read of each owner answers, written one
- * after another in about 34 writes, so a change that arrives meanwhile waits for half a minute at most.
+ * The most products one run checks that no change is known of: what its writes carry when each takes one product until
+ * the shop has shown it takes several, and every other one as many as it takes together.
  */
-const CHECKED_PRODUCTS = 100;
+const CHECKED_PRODUCTS = PROVEN_WRITES + (CHECK_WRITES - PROVEN_WRITES) * SOURCE_UPSERT_GROUP_PRODUCTS;
 /** The most pages of products one run lists: a page is two reads and one record. */
 const LISTED_PAGES = 5;
 /** Between two such runs the owners rest twice as long as the last one took, so a slower owner is asked less. */

@@ -48,7 +48,7 @@ const HALF_OF_CHANGES = 250;
 /** The most jobs whose plans one read opens, and the most changed products it answers. */
 const DUE_PRODUCTS = 100;
 /**
- * The most products without a known change one read answers: as many as one run checks, and a few that only a write asks
+ * The most products without a known change one read answers: more than one run checks, and a few that only a write asks
  * for. Neither takes the other's place, however many there are of it.
  */
 const CHECKS = 100;
