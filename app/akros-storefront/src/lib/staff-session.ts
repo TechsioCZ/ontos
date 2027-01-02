@@ -21,8 +21,3 @@ export const staffSessionHeaders = (): Record<string, string> => {
     globalThis.document?.querySelector<HTMLElement>("[data-staff-session]")?.dataset.staffSession;
   return shown === undefined || shown === "" ? {} : { [STAFF_SESSION_HEADER]: shown };
 };
-
-/** The page must already name the staff session (including none) before a read starts early. */
-export const sameStaffSession = () =>
-  document.querySelector<HTMLElement>("[data-staff-session]")?.dataset.staffSession ===
-  staffSessionId(document.cookie);

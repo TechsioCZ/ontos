@@ -115,7 +115,7 @@ export const LoginForm = ({
         } else {
           // The new session's cart read also tells the header who signed in. The account page admits the
           // session itself and sends an unfinished registration on, so opening it waits for neither.
-          refreshHeaderSession("cart");
+          refreshHeaderSession(true);
           router.push(storeHref(returnTo));
         }
         // What this tab already rendered is the guest's shop; a company's buyer now gets the company's.

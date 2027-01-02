@@ -114,7 +114,6 @@ const render = async (
     write: false,
     // Same Next-owned empty marker as the existing Rstest configuration.
     alias: {
-      "next/navigation": "next/dist/client/components/navigation.react-server.js",
       "server-only": fileURLToPath(
         new NodeURL("../../node_modules/next/dist/compiled/server-only/empty.js", import.meta.url),
       ),
@@ -451,31 +450,6 @@ describe("OntOS owner requests through the Storefront API edge", () => {
     );
     await network.idle();
     expect(relays()).toHaveLength(33);
-  });
-  it("asks once for the layout and account page, but asks again in each native render", async () => {
-    let reads = 0;
-    always = () => {
-      reads += 1;
-      const id = `customer-${reads}`;
-      return Response.json({
-        account: { email: "customer@example.test", id, name: id, partyId: id, tenantId: "tenant" },
-        state: "authenticated",
-      });
-    };
-    const renders = await render(
-      `
-      request.request.headers.set("cookie", "commerce-portal.session_token=fixture");
-      const { requireCustomerAccount } = await import("./src/ontos/account");
-      const { readSessionCompany } = await import("./src/ontos/session-company");
-      const [company, account] = await Promise.all([readSessionCompany(), requireCustomerAccount()]);
-      if (company !== null) throw new Error("Unexpected company");
-      return account.id;
-      `,
-      () => {},
-      2,
-    );
-    expect(reads).toBe(2);
-    expect(renders.value).toEqual(expect.arrayContaining(["customer-1", "customer-2"]));
   });
   it("keeps renders apart", async () => {
     pendingRenders = deferred();

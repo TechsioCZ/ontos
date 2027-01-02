@@ -138,7 +138,7 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
   const shop = (
     <CatalogProvider snapshot={snapshot}>
       {/* Each market keeps its own carts: ŠroubShop's currencies differ. */}
-      <SessionCartProvider storageScope={market.marketCode}>
+      <SessionCartProvider hasPortalCookie={hasPortalCookie} storageScope={market.marketCode}>
         {children}
         <CartNotifications />
         <Suspense fallback={null}>

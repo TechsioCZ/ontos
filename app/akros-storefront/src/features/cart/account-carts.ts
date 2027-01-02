@@ -129,7 +129,6 @@ type OpeningAnswer = Quote | "failed" | null;
 /** The verdict that travels behind a snapshot, and the choices it was asked for. */
 interface PendingQuote {
   readonly answer: Promise<OpeningAnswer>;
-  answeredAt?: number;
   readonly choices: Readonly<Record<string, CheckoutChoice>>;
 }
 const pendingQuotes = new WeakMap<Snapshot, PendingQuote>();
@@ -158,9 +157,10 @@ const readLines = async (body: ReadableStream<Uint8Array>) => {
   return { first, rest };
 };
 
-const readSnapshot = async (signal: AbortSignal, withQuote = false) => {
+const readSnapshot = async (signal: AbortSignal) => {
   // Only the document of a cart page asks for the verdict too, and only once: later checks have a cart to send.
-  const choices = withQuote ? storedChoices() : undefined;
+  const choices = document.body.dataset.sfCartQuote === undefined ? undefined : storedChoices();
+  delete document.body.dataset.sfCartQuote;
   const response = await fetch(endpoint, {
     cache: "no-store",
     headers: {
@@ -188,26 +188,33 @@ const readSnapshot = async (signal: AbortSignal, withQuote = false) => {
       const quote: unknown = JSON.parse(text);
       return isCartQuote(quote) ? quote : "failed";
     };
-    const pending: PendingQuote = { answer: read(), choices };
-    pendingQuotes.set(snapshot, pending);
-    // The freshness window starts when the answer arrives, even if hydration or admission is still pending.
-    const settle = async () => {
-      await Promise.allSettled([pending.answer]);
-      pending.answeredAt = performance.now();
-    };
-    void settle();
+    const answer = read();
+    // Observed where it is used; a page that never uses it has nothing to report.
+    void Promise.allSettled([answer]);
+    pendingQuotes.set(snapshot, { answer, choices });
   }
   return snapshot;
 };
 
 /** How long an arrived verdict still speaks for the moment the page asks for it. */
-export const OPENING_QUOTE_MS = 5000;
+const OPENING_QUOTE_MS = 5000;
 interface OpeningQuote {
+  readonly answer: Promise<OpeningAnswer>;
+  answeredAt?: number;
   readonly cart: CartState;
   readonly choice: CheckoutChoice;
-  readonly pending: PendingQuote;
 }
 let openingQuote: OpeningQuote | null = null;
+
+const openWith = (cart: CartState, cartId: string, { answer, choices }: PendingQuote) => {
+  const opening: OpeningQuote = { answer, cart, choice: choices[cartId] ?? NO_CHOICE };
+  openingQuote = opening;
+  const settle = async () => {
+    await Promise.allSettled([answer]);
+    opening.answeredAt = performance.now();
+  };
+  void settle();
+};
 
 /** The verdict already on its way for exactly this cart, delivery and payment; null when the page has to ask. */
 export const openingQuoteFor = (cart: CartState, { deliveryId, paymentMethodId }: CheckoutChoice) =>
@@ -215,9 +222,9 @@ export const openingQuoteFor = (cart: CartState, { deliveryId, paymentMethodId }
   openingQuote.cart === cart &&
   openingQuote.choice.deliveryId === deliveryId &&
   openingQuote.choice.paymentMethodId === paymentMethodId &&
-  (openingQuote.pending.answeredAt === undefined ||
-    performance.now() - openingQuote.pending.answeredAt < OPENING_QUOTE_MS)
-    ? openingQuote.pending
+  (openingQuote.answeredAt === undefined ||
+    performance.now() - openingQuote.answeredAt < OPENING_QUOTE_MS)
+    ? openingQuote
     : null;
 /** The page has taken the verdict: the next check asks the owner again. */
 export const closeOpeningQuote = () => {
@@ -227,18 +234,17 @@ export const closeOpeningQuote = () => {
 // One document has one market. Overlap the two independently authorized reads on document load and sign-in,
 // but never merge, show or write a draft before the header proves the same customer.
 let preparedRead: ReturnType<typeof readSnapshot> | null = null;
-export const readOpeningCarts = async (signal: AbortSignal, withQuote: boolean) => {
-  try {
-    return await readSnapshot(signal, withQuote);
-  } catch {
-    return null;
-  }
-};
-
 // The edge obtains this id from fresh portal admission, never from browser storage or a caller.
 // A successful cart read can therefore also answer the header's signed-in question.
 export const admitFromCart = async (signal: AbortSignal) => {
-  const pending = readOpeningCarts(signal, false);
+  const read = async () => {
+    try {
+      return await readSnapshot(signal);
+    } catch {
+      return null;
+    }
+  };
+  const pending = read();
   preparedRead = pending;
   const snapshot = await pending;
   if (signal.aborted) {
@@ -259,13 +265,16 @@ export const admitFromCart = async (signal: AbortSignal) => {
   return snapshot?.customerAccountId ?? null;
 };
 
-export const prepareAccountCarts = (
-  { accountId, signal }: { accountId: Promise<string | null>; signal: AbortSignal },
-  opening?: ReturnType<typeof readOpeningCarts>,
-) => {
+export const prepareAccountCarts = ({
+  accountId,
+  signal,
+}: {
+  accountId: Promise<string | null>;
+  signal: AbortSignal;
+}) => {
   const read = async () => {
     try {
-      const [id, snapshot] = await Promise.all([accountId, opening ?? readSnapshot(signal)]);
+      const [id, snapshot] = await Promise.all([accountId, readSnapshot(signal)]);
       return !signal.aborted && snapshot?.customerAccountId === id ? snapshot : null;
     } catch {
       return null;
@@ -344,11 +353,7 @@ export const loadAccountCarts = async (
     snapshot.collection !== undefined &&
     (merge === undefined || merge === last)
   ) {
-    openingQuote = {
-      cart: active.cart,
-      choice: pendingQuote.choices[active.id] ?? NO_CHOICE,
-      pending: pendingQuote,
-    };
+    openWith(active.cart, active.id, pendingQuote);
   }
   return { collection, write };
 };
