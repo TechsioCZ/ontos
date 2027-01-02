@@ -126,6 +126,8 @@ export interface StaffImpersonationStore {
   /** Records one read or change of the session, before it happens, under the customer and the staff member. */
   readonly recordOperation: (input: {
     readonly client: StaffRequestClient;
+    /** The request's correlation, under which Core records the owner's change; a change always has one. */
+    readonly coreRequestRef: string | undefined;
     readonly operation: StaffSessionOperation;
     readonly providerSubjectId: string;
     readonly sessionRef: string;

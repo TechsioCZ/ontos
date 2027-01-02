@@ -123,6 +123,8 @@ export interface CommercePortalAuthAuditEvent {
     | {
         readonly attempt?: StaffAttempt | undefined;
         readonly client?: StaffRequestClient | undefined;
+        /** The correlation of the request, which Core keeps with the owner's change as well. */
+        readonly coreRequestRef?: string | undefined;
         readonly refusalCode?: string | undefined;
       }
     | undefined;

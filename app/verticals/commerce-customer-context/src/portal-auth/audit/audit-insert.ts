@@ -28,6 +28,7 @@ const statedStaffColumns = (staff: NonNullable<CommercePortalAuthAuditEvent['sta
     ...(staff.client ?? UNKNOWN_CLIENT),
     ...attempt,
     actingStaffPrincipalId: staffPrincipalId,
+    correlationId: staff.coreRequestRef,
     refusalCode: staff.refusalCode,
   };
 };

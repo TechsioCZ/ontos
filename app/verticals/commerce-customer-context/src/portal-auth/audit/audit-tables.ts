@@ -24,6 +24,11 @@ export const portalAuthAuditEvent = commercePortalAuthAuditSchema.table(
      * What only a row of a staff member acting as a customer states, a refusal included: for whom, in which shop and
      * company, from which staff sign-in, why, and the client as the request described it.
      */
+    /**
+     * The correlation of the request a staff member's operation came in. Core keeps the same one with the owner's change
+     * (`core.action_invocations.correlation_id`), so the two records are of one act and name both people between them.
+     */
+    correlationId: text('correlation_id'),
     customerPrincipalId: uuid('customer_principal_id'),
     deviceId: text('device_id'),
     ip: text('ip'),
@@ -61,6 +66,7 @@ export const portalAuthAuditEvent = commercePortalAuthAuditSchema.table(
     index('commerce_auth_audit_event_type_occurred_at_idx').on(table.eventType, table.occurredAt),
     index('commerce_auth_audit_event_subject_digest_idx').on(table.subjectDigest),
     index('commerce_auth_audit_event_provider_subject_id_idx').on(table.providerSubjectId),
+    index('commerce_auth_audit_event_correlation_id_idx').on(table.correlationId),
     index('commerce_auth_audit_event_correlation_digest_idx').on(table.correlationDigest),
     index('commerce_auth_audit_event_action_invocation_id_idx').on(table.actionInvocationId),
     index('commerce_auth_audit_event_session_ref_idx').on(table.sessionRef),

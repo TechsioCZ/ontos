@@ -185,6 +185,8 @@ const signedFixtureCustomer = Effect.fn('AddressBookFixture.signedCustomer')(fun
 
 const signInPath = '/sign-in/email';
 const accountPath = '/customer-account';
+/** The correlation the edge sends with the request. */
+const requestCorrelation = '00000000-0000-4000-8000-0000000000c0';
 const impersonation = Schema.decodeUnknownSync(Schema.toType(StaffImpersonationViewSchema))({
   expiresAt: new Date('2099-01-01T00:00:00Z'),
   impersonationId: '00000000-0000-4000-8000-000000000011',
@@ -410,6 +412,7 @@ const makeFixture = (
     const companyAsked: CustomerOwnPortalScope[] = [];
     const claimedAfterEnrollment: CustomerOwnPortalScope[] = [];
     const staffShops: StaffShop[] = [];
+    const staffCorrelations: (string | undefined)[] = [];
     const staffOperations: string[] = [];
     const services = Layer.mergeAll(
       // The claim's own services; the scripted company service never reaches them.
@@ -432,8 +435,9 @@ const makeFixture = (
               view: impersonation,
             });
           }),
-        recordOperation: ({ operation }) =>
+        recordOperation: ({ coreRequestRef, operation }) =>
           Effect.sync(() => {
+            staffCorrelations.push(coreRequestRef);
             staffOperations.push(operation);
           }),
       }),
@@ -500,6 +504,7 @@ const makeFixture = (
       authorization: `Bearer ${assertion}`,
       cookie: mode === 'no-session' || path === signInPath ? '' : cookie,
     });
+    headers.set('x-correlation-id', requestCorrelation);
     if (path === accountPath) {
       headers.set(CUSTOMER_OPERATION_HEADER, 'account.read');
     }
@@ -523,6 +528,7 @@ const makeFixture = (
       providerSubjectId,
       reads,
       response,
+      staffCorrelations,
       staffOperations,
       staffShops,
     };
@@ -704,6 +710,19 @@ it.effect('a sign-in of a person who is no customer yet succeeds and claims noth
     expect(f.response.status).toBe(200);
     expect(f.response.headers.getSetCookie().length).toBeGreaterThan(0);
     expect(f.claimed).toEqual([]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect('an address changed in a staff session reaches Core under the correlation of its recorded request', () =>
+  Effect.gen(function* staffAddressChange() {
+    const staff = yield* makeFixture('staff', { body: add });
+    expect(staff.response.status).toBe(200);
+    expect(staff.staffOperations).toEqual(['address-book.change']);
+    expect(staff.staffCorrelations).toEqual([requestCorrelation]);
+    expect(staff.actions).toMatchObject([{ transport: { correlationId: requestCorrelation } }]);
+    // The customer's own change keeps a correlation of its own, as before.
+    const own = yield* makeFixture('admitted', { body: add });
+    expect(own.actions).not.toMatchObject([{ transport: { correlationId: requestCorrelation } }]);
   }).pipe(Effect.scoped),
 );
 

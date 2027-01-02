@@ -143,6 +143,7 @@ const makeFixture = Effect.gen(function* makeFixture() {
   const headersOf = (headers: Record<string, string>) => ({
     'content-type': 'application/json',
     origin: ORIGIN,
+    'x-correlation-id': randomUUID(),
     ...headers,
   });
   const get = (path: string, headers: Record<string, string>) =>

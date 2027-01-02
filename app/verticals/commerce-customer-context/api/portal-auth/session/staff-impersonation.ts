@@ -16,7 +16,7 @@ import { staffImpersonationEnabled } from '../../../src/portal-auth/impersonatio
 import { StaffImpersonationUnavailable } from '../../../src/portal-auth/impersonation/staff-impersonation-unavailable.ts';
 import { StaffStanding } from '../../../src/portal-auth/impersonation/staff-standing-service.ts';
 import type { StaffAttempt, StaffRequestClient } from '../../../src/portal-auth/audit/audit-contracts.ts';
-import { isStaffSessionOperation } from '../../../shared/domain/acting-as-customer.ts';
+import { isStaffSessionOperation, STAFF_SESSION_OPERATIONS } from '../../../shared/domain/acting-as-customer.ts';
 import type { StaffSessionOperation } from '../../../shared/domain/acting-as-customer.ts';
 import type { CommercePortalAuthRequestHeaders } from '../http-transport.ts';
 import { COMMERCE_PORTAL_AUTH_POLICY } from '../provider/config.ts';
@@ -42,7 +42,17 @@ const servingShops = Effect.serviceOption(StaffServingShop).pipe(
 );
 
 const isAddress = Schema.is(Schema.toEncoded(Schema.IpAddressFromString).check(Schema.isMaxLength(45)));
+const isCorrelation = Schema.is(Schema.String.check(Schema.isUUID()));
 const isDevice = Schema.is(Schema.String.check(Schema.isUUID(4)));
+
+/**
+ * The correlation the edge made for a staff member's request. It goes on to the owner of the change, whose Core record
+ * keeps it, so it is what joins that record, which names the customer, with the realm's, which names both people.
+ */
+export const staffRequestCorrelationOf = (headers: CommercePortalAuthRequestHeaders): string | undefined => {
+  const correlation = headers['x-correlation-id'];
+  return isCorrelation(correlation) ? correlation : undefined;
+};
 
 /** The browser behind a request, as the shop's own server relayed it; what it does not state stays null. */
 export const staffRequestClientOf = (headers: CommercePortalAuthRequestHeaders): StaffRequestClient => {
@@ -121,7 +131,18 @@ export const admitStaffSession = Effect.fn('StaffImpersonation.admit')(function*
   if (!isStaffSessionOperation(operation)) {
     return yield* refuse('FORBIDDEN', 'operation_not_allowed');
   }
-  yield* store.recordOperation({ client, operation, providerSubjectId: session.providerSubjectId, sessionRef });
+  const coreRequestRef = staffRequestCorrelationOf(request.headers);
+  // A change nobody could find again in Core's audit is not made.
+  if (coreRequestRef === undefined && STAFF_SESSION_OPERATIONS[operation] === 'write') {
+    return yield* refuse('FORBIDDEN', 'correlation_missing');
+  }
+  yield* store.recordOperation({
+    client,
+    coreRequestRef,
+    operation,
+    providerSubjectId: session.providerSubjectId,
+    sessionRef,
+  });
   return held.value.view;
 });
 

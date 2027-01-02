@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 import { v1 } from '@authzed/authzed-node';
@@ -9,6 +9,8 @@ import {
 } from '@app/commerce-customer-context-contracts/portal-session';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
+import { makeTestBoundAccessGate, testAccessSpecOf } from '@app/core-runtime/testing/access-gate';
+import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { captureRequestEvidence, CurrentRequestEvidence } from '@app/core-runtime/http/request-evidence';
 import { ConfigProvider, Context, DateTime, Effect, Layer, Option, Redacted, Schema, Stream } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -107,6 +109,8 @@ import { makeCommercePortalAuthSessionProvider } from '../../api/portal-auth/ses
 import { StaffServingShop } from '../../api/portal-auth/session/staff-serving-shop-service.ts';
 import { StartCustomerImpersonationPayloadSchema } from '../../shared/actions/start-customer-impersonation.ts';
 import { CommercePortalAuthSessionApi } from '../../shared/portal-auth/session-api.ts';
+import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
+import { addSavedAddressAction } from '../../src/actions/add-saved-address.action.ts';
 import { startCustomerImpersonationAction } from '../../src/actions/start-customer-impersonation.action.ts';
 import { CommercePortalAuthAudit, makeCommercePortalAuthAuditRecorder } from '../../src/portal-auth/audit/audit.ts';
 import { StaffImpersonations } from '../../src/portal-auth/impersonation/staff-impersonation-service.ts';
@@ -313,6 +317,7 @@ const makeWorld = Effect.gen(function* makeWorld() {
     COMMERCE_PORTAL_AUTH_URL: ORIGIN,
   });
   const realm = yield* makeCommercePortalAuthDatabase(configuration);
+  const staffWriters = yield* Layer.build(UnrecordedStaffWritersLive);
   const store = makeStaffImpersonationStore(realm.executor, random);
   const recorder = makeCommercePortalAuthAuditRecorder(realm.executor);
   const auth = yield* makeCommercePortalAuth({
@@ -622,6 +627,8 @@ const makeWorld = Effect.gen(function* makeWorld() {
       input: {
         readonly body?: Schema.JsonObject;
         readonly cookie?: string;
+        /** The correlation the edge sends with every request; `none` leaves it out. */
+        readonly correlation?: string;
         readonly engine?: 'silent';
         readonly operation?: string;
         readonly shop?: string;
@@ -632,6 +639,9 @@ const makeWorld = Effect.gen(function* makeWorld() {
         const headers = new Headers({ 'content-type': 'application/json', origin: ORIGIN, ...STAFF_BROWSER });
         if (input.shop !== 'none') {
           headers.set('authorization', bearer(input.shop ?? 'shop-a'));
+        }
+        if (input.correlation !== 'none') {
+          headers.set('x-correlation-id', input.correlation ?? randomUUID());
         }
         if (input.cookie !== undefined) {
           headers.set('cookie', input.cookie);
@@ -651,6 +661,84 @@ const makeWorld = Effect.gen(function* makeWorld() {
     /** One read of the session by the shop, as `/get-session` answers it: the status, or `anonymous` for no session. */
     const read = (cookie: string, input: Omit<Parameters<typeof ask>[1], 'body' | 'cookie'> = {}) =>
       ask('/get-session', { operation: 'me.read', ...input, cookie }).pipe(Effect.flatMap(answered));
+    /**
+     * One change of the customer's address book as the edge makes it: the session admitted for the route, then the
+     * owner's real Action, both under the request's one correlation. The customer's own right is not this file's subject.
+     */
+    const customerRuntime = makeActionRuntime(
+      { executor: database },
+      makeActionRepository(random),
+      { checkActionPermission: () => Effect.succeed('allowed') },
+      testOperationalScopeResolver,
+      {
+        ...openActionRuntimeOptions,
+        accessDecision: makeTestBoundAccessGate(testAccessSpecOf('allowed')).bound,
+        ownerRegistration: commerceCustomerContextRegistration,
+        resolveCompositionRevision: compositionRevision,
+      },
+    );
+    const changeAddress = Effect.fn('ActAsCustomerWorld.changeAddress')(function* changeAddress(staff?: {
+      readonly cookie: string;
+      readonly operation: string;
+    }) {
+      const correlationId = yield* uuid;
+      if (staff !== undefined) {
+        const { status } = yield* read(staff.cookie, { correlation: correlationId, operation: staff.operation });
+        if (status !== 200) {
+          return yield* Effect.die(`the realm answered ${status}`);
+        }
+      }
+      const [profile] = yield* admin.unsafe<{ readonly id: string }>(
+        `select retail_customer_profile_id as id from commerce_customer_context.retail_portal_profile_bindings where principal_id = '${ids.customer}'`,
+      );
+      yield* customerRuntime
+        .runAction({
+          payload: {
+            origin: {
+              kind: 'COMMERCE_ONLY',
+              postalAddress: { addressLine1: 'Dlouhá 1', city: 'Praha', countryCode: 'CZ', postalCode: '11000' },
+            },
+            profile: {
+              kind: 'RETAIL',
+              profileRef: {
+                moduleId: MODULE,
+                resourceId: profile?.id ?? '',
+                resourceType: 'commerce.customer-context.retail-customer-profile',
+                tenantId,
+              },
+            },
+            purposes: ['DELIVERY'],
+            reason: 'Nová adresa',
+          },
+          principal: trustVerifiedGatewayPrincipalContext(
+            {
+              authBindingId: ids.customer,
+              authContextRef: `better-auth-session:${COMMERCE_AUTHENTICATION_NAMESPACE_ID}:any`,
+              authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
+              authMethod: 'session',
+              legalEntityId: ids.akros,
+              principalId: ids.customer,
+              tenantId,
+            },
+            COMPOSITION_REVISION,
+          ),
+          registration: addSavedAddressAction,
+          transport: { correlationId, idempotencyKey: yield* uuid },
+        })
+        .pipe(Effect.provideContext(staffWriters));
+      return correlationId;
+    });
+    /** Core's record of each change next to the realm's record of the staff request it was made in. */
+    const joinedChanges = admin.unsafe<Readonly<Record<string, string>>>(
+      `select i.correlation_id as correlation, i.action_invocation_id as invocation, i.action_key as action,
+              a.principal_id as core_principal, p.acting_staff_principal_id as staff, p.staff_session_ref,
+              p.customer_principal_id as customer, p.operation
+         from core.audit_events a
+         join core.action_invocations i on i.tenant_id = a.tenant_id and i.action_invocation_id = a.action_invocation_id
+         join commerce_auth.portal_auth_audit_event p on p.tenant_id = i.tenant_id and p.correlation_id = i.correlation_id
+        where a.tenant_id = '${tenantId}'
+        order by i.started_at`,
+    );
     const records = admin.unsafe<{
       readonly end_reason: string | null;
       readonly live_sessions: number;
@@ -674,7 +762,24 @@ const makeWorld = Effect.gen(function* makeWorld() {
       Context.get(standing, StaffSessionReader)
         .readStanding(sessionId, askedTenant)
         .pipe(Effect.provideService(ConfigProvider.ConfigProvider, environment()));
-    return { ...ids, admin, ask, audit, grant, read, records, redeem, run, signIn, staffUser, start, tenantId, verify };
+    return {
+      ...ids,
+      admin,
+      ask,
+      audit,
+      changeAddress,
+      grant,
+      joinedChanges,
+      read,
+      records,
+      redeem,
+      run,
+      signIn,
+      staffUser,
+      start,
+      tenantId,
+      verify,
+    };
   });
   return { makeTenant, store };
 });

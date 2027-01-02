@@ -1,4 +1,5 @@
 import { StorefrontCorrelationIdSchema, StorefrontTraceparentSchema } from '@app/commerce-storefront-api-contracts';
+import { presentsStaffSession } from '@app/commerce-customer-context-contracts/portal-session';
 import { Context, Effect, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient, Headers, HttpClient, HttpTraceContext, UrlParams } from 'effect/http';
@@ -52,7 +53,10 @@ export const resolveChannelRequestIdentity = Effect.fnUntraced(function* resolve
   if (body === 'question') {
     return ChannelRequestIdentity.of({ correlationId: yield* generated });
   }
-  const supplied = headers['x-correlation-id'];
+  // It joins the realm's record of a staff member's change with the owner's, so no caller may choose or repeat it.
+  const supplied = presentsStaffSession(headers['ontos-customer-session'] ?? '')
+    ? undefined
+    : headers['x-correlation-id'];
   const correlationId =
     Schema.is(StorefrontCorrelationIdSchema)(supplied) && !repeatsCredential(supplied, headers)
       ? supplied

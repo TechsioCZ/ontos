@@ -1,0 +1,2 @@
+ALTER TABLE "commerce_auth"."portal_auth_audit_event" ADD COLUMN "correlation_id" text;--> statement-breakpoint
+CREATE INDEX "commerce_auth_audit_event_correlation_id_idx" ON "commerce_auth"."portal_auth_audit_event" ("correlation_id");

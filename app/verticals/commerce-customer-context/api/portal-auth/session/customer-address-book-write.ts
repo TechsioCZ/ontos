@@ -41,9 +41,11 @@ export const changeCustomerOwnAddressBook = Effect.fn('CustomerOwnAddressBook.ch
     readonly invalid: () => Invalid;
     readonly unavailable: () => Unavailable;
   },
+  /** Of a staff member's request, whose record in the realm carries the same one. */
+  staffCorrelationId?: string,
 ) {
   const principal = yield* admittedCustomerPrincipal(scope, problems.unavailable);
-  const correlationId = yield* SecureRandom.SecureRandom.use((random) => random.uuidV4());
+  const correlationId = staffCorrelationId ?? (yield* SecureRandom.SecureRandom.use((random) => random.uuidV4()));
   const profile = customerAddressBookProfile(scope);
   const runtime = yield* ActionRuntime;
   const invocation = {

@@ -74,6 +74,7 @@ import {
   admitStaffSession,
   endStaffImpersonation,
   openStaffImpersonationSession,
+  staffRequestCorrelationOf,
   StaffSessionRefused,
 } from './staff-impersonation.ts';
 import type { RealmOperation } from './staff-impersonation.ts';
@@ -955,12 +956,17 @@ const changeCustomerAddressBook = Effect.fn('CommercePortalAuthSessionHttp.chang
     if (current.state === 'anonymous') {
       return yield* Effect.fail(authenticationProblem('authentication_failed'));
     }
-    yield* changeCustomerOwnAddressBook(yield* ownPortalScopeOf(current), input, {
-      authentication: () => authenticationProblem('authentication_failed'),
-      forbidden: () => forbiddenProblem('account_disabled'),
-      invalid: invalidProblem,
-      unavailable: unavailableProblem,
-    });
+    yield* changeCustomerOwnAddressBook(
+      yield* ownPortalScopeOf(current),
+      input,
+      {
+        authentication: () => authenticationProblem('authentication_failed'),
+        forbidden: () => forbiddenProblem('account_disabled'),
+        invalid: invalidProblem,
+        unavailable: unavailableProblem,
+      },
+      current.impersonation === undefined ? undefined : staffRequestCorrelationOf(request.headers),
+    );
     return { outcome: 'SAVED' } as const;
   },
 );

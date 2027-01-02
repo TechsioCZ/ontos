@@ -276,6 +276,39 @@ it.layer(ActAsCustomerWorldLive.pipe(Layer.provideMerge(nodeLayer)), {
     }),
   );
 
+  suite.effect('7: the record of a change in Core and the one of the realm join to exactly one pair', () =>
+    Effect.gen(function* joined() {
+      const tenant = yield* openSession;
+      const operation = 'retail-address-book.add';
+      // Twice, so that a join by anything wider than the request would answer more than one pair.
+      const acting = { cookie: tenant.cookie, operation };
+      const requests = [yield* tenant.changeAddress(acting), yield* tenant.changeAddress(acting)];
+      // The customer's own change, outside any staff session.
+      yield* tenant.changeAddress();
+      const pairs = yield* tenant.joinedChanges;
+      expect(pairs).toHaveLength(2);
+      expect(new Set(pairs.map(({ invocation }) => invocation)).size).toBe(2);
+      for (const [index, correlation] of requests.entries()) {
+        expect(pairs.filter((pair) => pair['correlation'] === correlation)).toEqual([pairs[index]]);
+        expect(pairs[index]).toMatchObject({
+          action: 'commerce.customer-context.add-saved-address',
+          core_principal: tenant.customer,
+          customer: tenant.customer,
+          operation,
+          staff: tenant.staff,
+          staff_session_ref: `better-auth-session:${tenant.signedIn}`,
+        });
+      }
+      // A change whose request could not be found again is not admitted; a read needs no such thing.
+      expect(yield* tenant.read(tenant.cookie, { correlation: 'none', operation })).toEqual({
+        said: 'staff_session_refused',
+        status: 403,
+      });
+      expect((yield* tenant.audit).at(-1)).toMatchObject({ event: 'refused', refusal_code: 'correlation_missing' });
+      expect((yield* tenant.read(tenant.cookie, { correlation: 'none' })).status).toBe(200);
+    }),
+  );
+
   suite.effect('8: what only the customer does is refused on record, a request without a named operation too', () =>
     Effect.gen(function* mustNot() {
       const tenant = yield* openSession;
@@ -314,6 +347,18 @@ it.layer(ActAsCustomerWorldLive.pipe(Layer.provideMerge(nodeLayer)), {
         { authContextRef: 'better-auth-api-key:key-1', authMethod: 'api_key' },
         { authMethod: 'support_impersonation', impersonatedByPrincipalId: tenant.owner },
         { authContextRef: 'session-of-something-else' },
+        // An application connected by the very person who holds the right.
+        {
+          authContextRef: `oauth-grant:${tenant.owner}`,
+          authMethod: 'oauth_connection',
+          connection: {
+            clientId: 'https://agent.example.test/client',
+            clientName: 'Agent',
+            grantId: tenant.owner,
+            modules: 'all',
+            writePolicy: 'direct',
+          },
+        },
       ] as const) {
         const refused = yield* Effect.result(tenant.start({ via }, tenant.signedIn));
         assert(Result.isFailure(refused));

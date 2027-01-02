@@ -443,7 +443,7 @@ export const makeStaffImpersonationStore = (
     list,
     open,
     recordOperation: Effect.fn('StaffImpersonationStore.recordOperation')(
-      function* recordOperation({ client, operation, ...subject }) {
+      function* recordOperation({ client, coreRequestRef, operation, ...subject }) {
         yield* database.insert(portalAuthAuditEvent).values(
           commercePortalAuthAuditInsert({
             ...subject,
@@ -451,7 +451,7 @@ export const makeStaffImpersonationStore = (
             occurredAt: yield* DateTime.nowAsDate,
             operation,
             outcome: 'requested',
-            staff: { client },
+            staff: { client, coreRequestRef },
           }),
         );
       },

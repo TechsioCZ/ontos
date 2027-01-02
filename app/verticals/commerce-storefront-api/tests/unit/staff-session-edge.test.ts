@@ -28,6 +28,7 @@ const send = (path: string, body: NonNullable<Sent['body']>, cookie: string): Se
     origin: STOREFRONT_ORIGIN,
     // The shopper's own word about the operation never counts.
     [OPERATION]: 'me.read',
+    'x-correlation-id': 'chosen-by-the-caller',
   },
   method: 'POST',
   path,
@@ -78,6 +79,10 @@ describe('a staff member acting as a customer at the edge', () => {
         { ...browser, authorization: 'Bearer delegated', [OPERATION]: 'storefront-orders.withdraw' },
       ]);
       expect(wire.calls.map(({ pathname }) => pathname)).toEqual([ACTION_PATH]);
+      // One correlation of the edge's own making joins the realm's record of the staff member with the owner's change.
+      const correlation = asked[0]?.['x-correlation-id'];
+      expect(correlation).toMatch(/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/u);
+      expect(wire.calls[0]?.headers?.['x-correlation-id']).toBe(correlation);
 
       answered.refuse = true;
       const refused = yield* wire.send(send('/withdrawals', withdrawal, STAFF));
