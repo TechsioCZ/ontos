@@ -166,8 +166,9 @@ const supersededSteps = defineScopedRoutine({
     { source: 'tenantId', type: 'uuid' },
     { source: 'input', type: 'uuid' },
     { source: 'input', type: 'uuid[]' },
+    { source: 'input', type: 'uuid[]' },
   ],
-  resultSchema: Schema.Struct({ effect_id: Schema.String }),
+  resultSchema: Schema.Struct({ effect_id: Schema.String, waits: Schema.Boolean }),
   routineKey: 'symmy-job.superseded-steps',
 });
 const refusedItemsSchema = Schema.OptionFromNullOr(Schema.Int);
@@ -560,6 +561,15 @@ export interface SymmyOwnerRequest {
   readonly requestHash: string;
 }
 
+/** A step as it is compared with newer jobs, and the step of its job that names its customer, or itself. */
+export interface SymmyComparedStep {
+  readonly customerEffectId: string;
+  readonly effectId: string;
+}
+/** A newer job wrote the same: the step ends stale. Or that is not known yet: the step waits. */
+export const SymmyNewerJobVerdictSchema = Schema.Literals(['overtaken', 'undecided']);
+export type SymmyNewerJobVerdict = typeof SymmyNewerJobVerdictSchema.Type;
+
 interface SymmyJobExecutionStore {
   readonly answerCall: (
     jobId: string,
@@ -677,11 +687,11 @@ interface SymmyJobExecutionStore {
     version: number,
     outcome: SymmyExecutionOutcome,
   ) => Effect.Effect<boolean, SymmyJobExecutionStoreError>;
-  /** Those of the given steps a newer job has overtaken. An import of customers names the steps of its customers. */
+  /** What newer jobs make of the given steps; one that is this job's to write now has no entry. */
   readonly supersededSteps: (
     jobId: string,
-    effectIds: readonly string[],
-  ) => Effect.Effect<ReadonlySet<string>, SymmyJobExecutionStoreError>;
+    steps: readonly SymmyComparedStep[],
+  ) => Effect.Effect<ReadonlyMap<string, SymmyNewerJobVerdict>, SymmyJobExecutionStoreError>;
   /** Whether an older job that names one of this job's source records is not finished yet. */
   readonly waitsForOlder: (jobId: string) => Effect.Effect<boolean, SymmyJobExecutionStoreError>;
 }
@@ -952,10 +962,18 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
   }),
   supersededSteps: Effect.fn('SymmyJobExecution.supersededSteps')(function* supersededStepsOf(
     jobId: string,
-    effectIds: readonly string[],
+    steps: readonly SymmyComparedStep[],
   ) {
-    const rows = yield* transaction.invoke(supersededSteps, [jobId, effectIds]).pipe(Effect.mapError(unavailable));
-    return new Set(rows.map(({ effect_id: effectId }) => effectId));
+    const rows = yield* transaction
+      .invoke(supersededSteps, [
+        jobId,
+        steps.map(({ effectId }) => effectId),
+        steps.map(({ customerEffectId }) => customerEffectId),
+      ])
+      .pipe(Effect.mapError(unavailable));
+    return new Map(
+      rows.map(({ effect_id: effectId, waits }) => [effectId, waits ? 'undecided' : 'overtaken'] as const),
+    );
   }),
   waitsForOlder: Effect.fn('SymmyJobExecution.waitsForOlder')(function* waitsForOlderJob(jobId: string) {
     const [row] = yield* transaction.invoke(waitsForOlder, [jobId]).pipe(Effect.mapError(unavailable));

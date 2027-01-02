@@ -34,13 +34,14 @@ import { symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
 import { SymmyJobNotificationStore } from '../../src/services/symmy-job-notification-store.ts';
 import { SymmyJobNotification } from '../../src/services/symmy-job-notification.service.ts';
 import { symmyJobWorkerUnavailable } from '../../src/services/symmy-job-worker-error.ts';
+import type { SymmyJobWorkerError } from '../../src/services/symmy-job-worker-error.ts';
 import {
   SymmyEffectAdapters,
   SymmyJobExecutionPersistence,
   SymmyWorkerIdentity,
   makeSymmyJobWorker,
 } from '../../src/services/symmy-job-worker.service.ts';
-import type { SymmyEffectAdapter } from '../../src/services/symmy-job-worker.service.ts';
+import type { SymmyEffectAdapter, SymmyOriginalEffectRecovery } from '../../src/services/symmy-job-worker.service.ts';
 import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /** What a release writes on the attempt of a job it cut off. */
@@ -77,29 +78,24 @@ const customerSource = (sourceRecordId: string) => ({
   sourceNamespace: 'internal-fixtures',
   sourceRecordId,
 });
+const customerItem = {
+  effects: [{ effectKey: 'party', operation: createParty }],
+  itemKey: 'customer',
+  source: customerSource('customer-1'),
+};
+const nameItem = {
+  effects: [{ dependsOn: [{ effectKey: 'party', itemKey: 'customer' }], effectKey: 'name', operation: updateParty }],
+  itemKey: 'name',
+  source: customerSource('customer-1'),
+};
+const contactItem = {
+  effects: [{ dependsOn: [{ effectKey: 'party', itemKey: 'customer' }], effectKey: 'contact', operation: addContact }],
+  itemKey: 'contact',
+  source: customerSource('contact-1'),
+};
 /** One customer as an import plans it: the Party, its name, and a contact that is a record of its own. */
 const customerPlan = {
-  items: [
-    {
-      effects: [{ effectKey: 'party', operation: createParty }],
-      itemKey: 'customer',
-      source: customerSource('customer-1'),
-    },
-    {
-      effects: [
-        { dependsOn: [{ effectKey: 'party', itemKey: 'customer' }], effectKey: 'name', operation: updateParty },
-      ],
-      itemKey: 'name',
-      source: customerSource('customer-1'),
-    },
-    {
-      effects: [
-        { dependsOn: [{ effectKey: 'party', itemKey: 'customer' }], effectKey: 'contact', operation: addContact },
-      ],
-      itemKey: 'contact',
-      source: customerSource('contact-1'),
-    },
-  ],
+  items: [customerItem, nameItem, contactItem],
 };
 
 const catalog = (entrypointKey: string) => ({ entrypointKey, moduleId: 'commerce.catalog', schemaVersion: '1' });
@@ -171,12 +167,7 @@ const openDatabase = (connectionString: string) =>
   );
 
 const makeFixture = Effect.fn('OlderJobFirstFixture.make')(function* makeFixture(
-  planned: Partial<
-    Record<
-      PlannedRoute,
-      typeof customerPlan | typeof pricePlan | typeof productPlan | (typeof pairPlans)[keyof typeof pairPlans]
-    >
-  > = {},
+  planned: Partial<Record<PlannedRoute, { readonly items: readonly object[] }>> = {},
 ) {
   const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
   const admin = yield* openDatabase(connections.admin.connectionString);
@@ -258,6 +249,17 @@ const makeFixture = Effect.fn('OlderJobFirstFixture.make')(function* makeFixture
         symmyJobStoreFactory(executor, scope).pipe(
           Effect.flatMap((store) => store.admit({ fixtureId, idempotencyKey, routeKey })),
           Effect.map(({ jobId }) => jobId),
+        ),
+      ),
+    ageAttempts: (jobId: string, hours: number) =>
+      admin.transaction((transaction) =>
+        transaction.execute(sql`set local session_replication_role = replica`).pipe(
+          Effect.andThen(
+            transaction.execute(sql`update core.outbox_attempts a
+              set started_at = a.started_at - ${hours}::int * interval '1 hour'
+              from core.outbox_deliveries d join core.outbox_messages m on m.outbox_message_id = d.outbox_message_id
+              where d.outbox_delivery_id = a.outbox_delivery_id and m.payload_json ->> 'jobId' = ${jobId}`),
+          ),
         ),
       ),
     /**
@@ -672,15 +674,149 @@ const overtakenCall = Effect.fn('OlderJobFirstFixture.overtakenCall')(function* 
   return { admin, cutOff, lease, newer, older, owner, statuses, step, worker, written };
 });
 
-/** Whether a newer job has overtaken a step of this one. */
-const isOvertaken = Effect.fnUntraced(function* isOvertaken({ admin, run }: Fixture, jobId: string) {
+/** What newer jobs make of each step of a job, by its key. A step that is the job's to write has no entry. */
+const verdictsOf = Effect.fnUntraced(function* verdictsOf({ admin, run }: Fixture, jobId: string) {
   const steps = yield* admin
-    .select({ effectId: symmyJobEffects.effectId })
+    .select({ effectId: symmyJobEffects.effectId, key: sql<string>`${symmyJobEffects.effect} ->> 'effectKey'` })
     .from(symmyJobEffects)
     .where(eq(symmyJobEffects.jobId, jobId));
-  const ids = steps.map(({ effectId }) => effectId);
-  const overtaken = yield* run((executor) => symmyJobExecutionStore(executor).supersededSteps(jobId, ids));
-  return overtaken.size > 0;
+  const verdicts = yield* run((executor) =>
+    symmyJobExecutionStore(executor).supersededSteps(
+      jobId,
+      steps.map(({ effectId }) => ({ customerEffectId: effectId, effectId })),
+    ),
+  );
+  return Object.fromEntries(
+    steps.flatMap(({ effectId, key }) => {
+      const verdict = verdicts.get(effectId);
+      return verdict === undefined ? [] : [[key, verdict] as const];
+    }),
+  );
+});
+
+const saveAddress = {
+  entrypointKey: 'commerce.customer-context.add-saved-address',
+  moduleId: 'commerce.customer-context',
+  schemaVersion: '1',
+};
+const onboard = party('party.registry.counterparty-customer-onboard');
+const customerStep = (
+  effectKey: string,
+  owned: typeof createParty,
+  sourceRecordId: string,
+  dependsOn: readonly (readonly [itemKey: string, effectKey: string])[] = [['customer', 'party']],
+) => ({
+  effects: [
+    {
+      dependsOn: dependsOn.map(([itemKey, parentKey]) => ({ effectKey: parentKey, itemKey })),
+      effectKey,
+      operation: owned,
+    },
+  ],
+  itemKey: effectKey,
+  source: customerSource(sourceRecordId),
+});
+const skuPlan = {
+  items: [
+    {
+      effects: [{ effectKey: 'sku', operation: assignSku }],
+      itemKey: 'variant',
+      source: { ...customerSource('variant-1'), entityKind: 'VARIANT' },
+    },
+  ],
+};
+
+/** `doubt`: the request went out and nobody knows what became of it. `written`: the same, and its owner can say so now. */
+const AnswerSchema = Schema.Literals(['accepted', 'denied', 'doubt', 'down', 'written']);
+type Answer = typeof AnswerSchema.Type;
+/** Jobs of one record by name, oldest first, and an owner whose answer the test sets for each step. */
+const jobsOfOneRecord = Effect.fn('OlderJobFirstFixture.jobsOfOneRecord')(function* jobsOfOneRecord(
+  planned: Partial<Record<'newer' | 'newest' | 'older', { readonly items: readonly object[] }>>,
+) {
+  const routes = { newer: 'priceListsBatchUpsert', newest: 'productsBatch', older: 'customersBatch' } as const;
+  const names = (['older', 'newer', 'newest'] as const).filter((name) => planned[name] !== undefined);
+  const fixture = yield* makeFixture(
+    Object.fromEntries(names.map((name) => [routes[name], planned[name] ?? { items: [] }])),
+  );
+  const ids = new Map<string, string>();
+  for (const name of names) {
+    ids.set(name, yield* fixture.admit(routes[name], name));
+  }
+  const idOf = (name: string) => ids.get(name) ?? name;
+  const answers = new Map<string, Answer>();
+  const written: string[] = [];
+  const pinned = {
+    authContextRef: 'job:fixture:run:1',
+    executorPrincipalId: fixture.principalId,
+    requestHash: 'b'.repeat(64),
+  };
+  const execute = Effect.fnUntraced(function* execute(
+    job: string,
+    { effect, recordOwnerRequest }: Parameters<SymmyEffectAdapter['execute']>[0],
+  ): Effect.fn.Return<SymmyExecutionOutcome, SymmyJobWorkerError> {
+    const step = `${job}:${effect.effectKey}`;
+    const answer = answers.get(step) ?? 'accepted';
+    if (answer === 'denied') {
+      return { effectId: effect.ref.effectId, owner: effect.ref.operation.moduleId, status: 'denied' };
+    }
+    if (answer === 'accepted') {
+      written.push(step);
+      return accepted(effect);
+    }
+    if (answer !== 'down') {
+      yield* recordOwnerRequest(pinned);
+    }
+    return yield* symmyJobWorkerUnavailable();
+  });
+  const recover = Effect.fnUntraced(function* recover(
+    job: string,
+    { effect }: Parameters<SymmyEffectAdapter['recover']>[0],
+  ): Effect.fn.Return<SymmyOriginalEffectRecovery, SymmyJobWorkerError> {
+    const answer = answers.get(`${job}:${effect.effectKey}`);
+    if (answer === 'doubt') {
+      return yield* symmyJobWorkerUnavailable();
+    }
+    return answer === 'written' ? { outcome: accepted(effect), status: 'settled' } : { status: 'not_committed' };
+  });
+  const worker = yield* makeDelivery(fixture, (jobId) => {
+    const job = names.find((name) => idOf(name) === jobId) ?? jobId;
+    return [createParty, updateParty, addContact, onboard, saveAddress, assignSku].map((owned) => ({
+      execute: (input) => execute(job, input),
+      operation: owned,
+      recover: (input) => recover(job, input),
+    }));
+  });
+  /** Runs one delivery: the job is done, rests for another one, or failed and is tried again. */
+  const deliver = (name: string) =>
+    Effect.result(worker.deliver(idOf(name))).pipe(
+      Effect.map((ended) => {
+        if (Result.isSuccess(ended)) {
+          return 'done' as const;
+        }
+        return Schema.is(OutboxWorkerDeferred)(ended.failure) ? ('rests' as const) : ('failed' as const);
+      }),
+    );
+  return {
+    answer: (step: string, answer: Answer) => answers.set(step, answer),
+    deliver,
+    fixture,
+    idOf,
+    /** The older job failed for longer than it may hold the others. */
+    passable: () =>
+      fixture.delivered(idOf('older'), 'pending', [
+        [7, failed],
+        [1, failed],
+      ]),
+    statuses: (name: string) => statusesOf(fixture, idOf(name)),
+    /** Who waits for whom now. Both at once would never end. */
+    waiting: Effect.fnUntraced(function* waiting() {
+      const newerWaits = yield* fixture.waits(idOf('newer'));
+      const olderWaits = Object.values(yield* verdictsOf(fixture, idOf('older'))).includes('undecided');
+      expect({ newerWaits, olderWaits }).not.toEqual({ newerWaits: true, olderWaits: true });
+      return { newerWaits, olderWaits };
+    }),
+    written,
+  };
 });
 
 it.layer(NodeServices.layer)((suite) => {
@@ -940,58 +1076,68 @@ it.layer(NodeServices.layer)((suite) => {
     ),
   );
 
-  suite.effect('overtakes a price only by a newer one in force that starts no earlier', () =>
-    Effect.gen(function* overtakenPrice() {
-      const fixture = yield* makeFixture({ priceListsBatchUpsert: pricePlan });
-      const { admin, admit } = fixture;
-      const older = yield* admit('priceListsBatchUpsert', 'older');
-      const newer = yield* admit('priceListsBatchUpsert', 'newer');
-      const starts = (jobId: string, effectiveFrom: string) =>
-        admin.execute(sql`update symmy_integration.job_effects set effect = jsonb_set(effect, '{intent}',
+  suite.effect(
+    'overtakes a price only by an accepted newer one in force that starts no earlier, and waits for one in doubt',
+    () =>
+      Effect.gen(function* overtakenPrice() {
+        const fixture = yield* makeFixture({ priceListsBatchUpsert: pricePlan });
+        const { admin, admit } = fixture;
+        const older = yield* admit('priceListsBatchUpsert', 'older');
+        const newer = yield* admit('priceListsBatchUpsert', 'newer');
+        const starts = (jobId: string, effectiveFrom: string) =>
+          admin.execute(sql`update symmy_integration.job_effects set effect = jsonb_set(effect, '{intent}',
           ${JSON.stringify({ _tag: 'PriceDefine', payload: { effectiveFrom } })}::jsonb) where job_id = ${jobId}::uuid`);
-      const [january, february, later] = [
-        '2026-01-01T00:00:00.000Z',
-        '2026-02-01T00:00:00.000Z',
-        '2999-01-01T00:00:00.000Z',
-      ] as const;
-      yield* starts(older, january);
-      yield* starts(newer, february);
-      expect(yield* isOvertaken(fixture, older)).toBe(false);
-      // Sent, and nobody knows yet whether it was written.
-      yield* admin
-        .update(symmyJobEffects)
-        .set({ ownerRequestHash: 'b'.repeat(64), state: 'indeterminate' })
-        .where(eq(symmyJobEffects.jobId, newer));
-      expect(yield* isOvertaken(fixture, older)).toBe(true);
-      yield* admin
-        .update(symmyJobEffects)
-        .set({
-          outcome: sql`jsonb_build_object('effectId', effect_id, 'owner', 'commerce.pricing', 'status', 'accepted_change')`,
-          state: 'settled',
-        })
-        .where(eq(symmyJobEffects.jobId, newer));
-      for (const { expected, newerStarts, olderStarts } of [
-        { expected: true, newerStarts: february, olderStarts: january },
-        { expected: true, newerStarts: january, olderStarts: january },
-        // The older price was planned for after the newer one.
-        { expected: false, newerStarts: january, olderStarts: february },
-        // The newer price is not in force yet.
-        { expected: false, newerStarts: later, olderStarts: january },
-      ]) {
-        yield* starts(older, olderStarts);
-        yield* starts(newer, newerStarts);
-        expect({ newerStarts, olderStarts, overtaken: yield* isOvertaken(fixture, older) }).toEqual({
-          newerStarts,
-          olderStarts,
-          overtaken: expected,
-        });
-      }
-      expect(yield* isOvertaken(fixture, newer)).toBe(false);
-    }).pipe(
-      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
-      withStandInDatabaseClock,
-      Effect.scoped,
-    ),
+        const [january, february, later] = [
+          '2026-01-01T00:00:00.000Z',
+          '2026-02-01T00:00:00.000Z',
+          '2999-01-01T00:00:00.000Z',
+        ] as const;
+        yield* starts(older, january);
+        yield* starts(newer, february);
+        expect(yield* verdictsOf(fixture, older)).toEqual({});
+        // Sent, and nobody knows yet whether it was written.
+        yield* admin
+          .update(symmyJobEffects)
+          .set({ ownerRequestHash: 'b'.repeat(64), state: 'indeterminate' })
+          .where(eq(symmyJobEffects.jobId, newer));
+        expect(yield* verdictsOf(fixture, older)).toEqual({ price: 'undecided' });
+        yield* admin
+          .update(symmyJobEffects)
+          .set({
+            outcome: sql`jsonb_build_object('effectId', effect_id, 'owner', 'commerce.pricing', 'status', 'denied')`,
+            state: 'settled',
+          })
+          .where(eq(symmyJobEffects.jobId, newer));
+        expect(yield* verdictsOf(fixture, older)).toEqual({});
+        yield* admin
+          .update(symmyJobEffects)
+          .set({
+            outcome: sql`jsonb_build_object('effectId', effect_id, 'owner', 'commerce.pricing', 'status', 'accepted_change')`,
+            state: 'settled',
+          })
+          .where(eq(symmyJobEffects.jobId, newer));
+        for (const { expected, newerStarts, olderStarts } of [
+          { expected: true, newerStarts: february, olderStarts: january },
+          { expected: true, newerStarts: january, olderStarts: january },
+          // The older price was planned for after the newer one.
+          { expected: false, newerStarts: january, olderStarts: february },
+          // The newer price is not in force yet.
+          { expected: false, newerStarts: later, olderStarts: january },
+        ]) {
+          yield* starts(older, olderStarts);
+          yield* starts(newer, newerStarts);
+          expect({ newerStarts, olderStarts, verdicts: yield* verdictsOf(fixture, older) }).toEqual({
+            newerStarts,
+            olderStarts,
+            verdicts: expected ? { price: 'overtaken' } : {},
+          });
+        }
+        expect(yield* verdictsOf(fixture, newer)).toEqual({});
+      }).pipe(
+        Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+        withStandInDatabaseClock,
+        Effect.scoped,
+      ),
   );
 
   suite.effect('ends the overtaken steps of a job that lost its authority and runs again once it is back', () =>
@@ -1367,4 +1513,242 @@ it.layer(NodeServices.layer)((suite) => {
       Effect.scoped,
     ),
   );
+
+  for (const { expected, name, newerItems, says, written } of [
+    {
+      expected: { contact: 'accepted_change', name: 'stale', party: 'accepted_change' },
+      name: 'accepted',
+      newerItems: [customerItem, nameItem],
+      says: 'still writes the older contact when the newer import states none',
+      written: ['older:contact'],
+    },
+    {
+      expected: { contact: 'stale', name: 'accepted_change', party: 'accepted_change' },
+      name: 'denied',
+      newerItems: [customerItem, nameItem, contactItem],
+      says: 'still writes the older name when the newer one was denied',
+      written: ['older:name'],
+    },
+    {
+      // The contact is a record named by its value, so another contact of the customer is another record.
+      expected: { contact: 'stale', name: 'stale', party: 'accepted_change' },
+      name: 'accepted',
+      newerItems: [customerItem, nameItem, customerStep('contact', addContact, 'contact-9')],
+      says: 'ends the older contact when the newer import wrote another one of the same customer',
+      written: [],
+    },
+  ] as const) {
+    suite.effect(says, () =>
+      Effect.gen(function* perStep() {
+        const jobs = yield* jobsOfOneRecord({ newer: { items: newerItems }, older: customerPlan });
+        jobs.answer('older:name', 'down');
+        jobs.answer('older:contact', 'down');
+        jobs.answer('newer:name', name);
+        expect(yield* jobs.deliver('older')).toBe('failed');
+        yield* jobs.passable();
+        expect(yield* jobs.deliver('newer')).toBe('done');
+        jobs.answer('older:name', 'accepted');
+        jobs.answer('older:contact', 'accepted');
+        expect(yield* jobs.deliver('older')).toBe('done');
+        expect(yield* jobs.statuses('older')).toEqual(expected);
+        expect(jobs.written.filter((step) => step.startsWith('older:') && step !== 'older:party')).toEqual(written);
+      }).pipe(
+        Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+        withStandInDatabaseClock,
+        Effect.scoped,
+      ),
+    );
+  }
+
+  suite.effect('lets the older name wait while the newer one is open, and writes the contact only it states', () =>
+    Effect.gen(function* openName() {
+      const jobs = yield* jobsOfOneRecord({ newer: { items: [customerItem, nameItem] }, older: customerPlan });
+      jobs.answer('older:name', 'down');
+      jobs.answer('older:contact', 'down');
+      jobs.answer('newer:name', 'down');
+      expect(yield* jobs.deliver('older')).toBe('failed');
+      expect(yield* jobs.waiting()).toEqual({ newerWaits: true, olderWaits: false });
+      yield* jobs.passable();
+      expect(yield* jobs.deliver('newer')).toBe('failed');
+      jobs.answer('older:name', 'accepted');
+      jobs.answer('older:contact', 'accepted');
+      for (let round = 0; round < 3; round += 1) {
+        expect(yield* jobs.waiting()).toEqual({ newerWaits: false, olderWaits: true });
+        expect(yield* jobs.deliver('older')).toBe('rests');
+        expect(yield* jobs.statuses('older')).toEqual({
+          contact: 'accepted_change',
+          // Open: what its last attempt came to.
+          name: 'unavailable',
+          party: 'accepted_change',
+        });
+      }
+      jobs.answer('newer:name', 'accepted');
+      expect(yield* jobs.deliver('newer')).toBe('done');
+      expect(yield* jobs.deliver('older')).toBe('done');
+      expect(yield* jobs.statuses('older')).toMatchObject({ name: 'stale' });
+      expect(jobs.written).toEqual(['older:party', 'newer:party', 'older:contact', 'newer:name']);
+    }).pipe(
+      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+      withStandInDatabaseClock,
+      Effect.scoped,
+    ),
+  );
+
+  for (const newerOnboards of [false, true]) {
+    suite.effect(
+      `writes an address only the older import states behind its stale name${newerOnboards ? ', though the newer one onboarded the customer too' : ''}`,
+      () =>
+        Effect.gen(function* onlyOlderAddress() {
+          const onboarded = customerStep('onboard', onboard, 'customer-1', [
+            ['customer', 'party'],
+            ['name', 'name'],
+          ]);
+          const older = [
+            customerItem,
+            nameItem,
+            onboarded,
+            customerStep('address', saveAddress, 'address-1', [['onboard', 'onboard']]),
+          ];
+          const jobs = yield* jobsOfOneRecord({
+            newer: { items: newerOnboards ? [customerItem, nameItem, onboarded] : [customerItem, nameItem] },
+            older: { items: older },
+          });
+          jobs.answer('older:name', 'down');
+          expect(yield* jobs.deliver('older')).toBe('failed');
+          yield* jobs.passable();
+          expect(yield* jobs.deliver('newer')).toBe('done');
+          jobs.answer('older:name', 'accepted');
+          expect(yield* jobs.deliver('older')).toBe('done');
+          expect(yield* jobs.statuses('older')).toEqual({
+            address: 'accepted_change',
+            name: 'stale',
+            onboard: 'accepted_change',
+            party: 'accepted_change',
+          });
+        }).pipe(
+          Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+          withStandInDatabaseClock,
+          Effect.scoped,
+        ),
+    );
+  }
+
+  suite.effect('never lets a newer job pass one that is being worked on, however long it has been failing', () =>
+    Effect.gen(function* runningOlder() {
+      const jobs = yield* jobsOfOneRecord({ newer: skuPlan, older: skuPlan });
+      const { admin, delivered, setDelivery, waits } = jobs.fixture;
+      const [older, newer] = [jobs.idOf('older'), jobs.idOf('newer')];
+      const claim = (minutes: number) =>
+        admin.execute(sql`update core.outbox_deliveries d
+          set claim_expires_at = clock_timestamp() + ${minutes}::int * interval '1 minute'
+          from core.outbox_messages m where m.outbox_message_id = d.outbox_message_id and m.payload_json ->> 'jobId' = ${older}`);
+      yield* delivered(older, 'processing', [
+        [30, failed],
+        [1, failed],
+      ]);
+      // The claim of the job alone, while none of its steps is claimed.
+      yield* claim(2);
+      expect(yield* waits(newer)).toBe(true);
+      expect(yield* jobs.deliver('newer')).toBe('rests');
+      // The lease of a step alone.
+      yield* claim(-1);
+      expect(yield* waits(newer)).toBe(false);
+      const lease = (minutes: number) =>
+        admin.execute(sql`update symmy_integration.job_effects set state = 'attempting', version = version + 1,
+          claim_token = ${crypto.randomUUID()}::uuid, lease_until = clock_timestamp() + ${minutes}::int * interval '1 minute'
+          where job_id = ${older}::uuid`);
+      yield* lease(2);
+      expect(yield* waits(newer)).toBe(true);
+      // Nobody works on it any more, so the limit applies again.
+      yield* lease(-1);
+      yield* setDelivery(older, 'pending');
+      expect(yield* jobs.deliver('newer')).toBe('done');
+      expect(yield* jobs.deliver('older')).toBe('done');
+      expect(jobs.written).toEqual(['newer:sku']);
+    }).pipe(
+      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+      withStandInDatabaseClock,
+      Effect.scoped,
+    ),
+  );
+
+  for (const { ends, olderSent, says, status, written } of [
+    { ends: 'written', olderSent: false, says: 'was written', status: 'stale', written: ['newest:sku'] },
+    {
+      ends: 'accepted',
+      olderSent: false,
+      says: 'never arrived and is sent again',
+      status: 'stale',
+      written: ['newer:sku', 'newest:sku'],
+    },
+    {
+      ends: 'denied',
+      olderSent: false,
+      says: 'was refused',
+      status: 'accepted_change',
+      written: ['older:sku', 'newest:sku'],
+    },
+    {
+      ends: 'dead',
+      olderSent: false,
+      says: 'is never settled because its delivery is dead',
+      status: 'accepted_change',
+      written: ['older:sku', 'newest:sku'],
+    },
+    {
+      ends: 'denied',
+      olderSent: true,
+      says: 'was refused, the older one having been in doubt itself',
+      status: 'accepted_change',
+      written: ['older:sku', 'newest:sku'],
+    },
+  ] as const) {
+    suite.effect(`the older job waits for hours for a newer step in doubt and nobody for ever: the step ${says}`, () =>
+      Effect.gen(function* inDoubtForHours() {
+        const jobs = yield* jobsOfOneRecord({ newer: skuPlan, newest: skuPlan, older: skuPlan });
+        const { delivered, setDelivery, waits } = jobs.fixture;
+        jobs.answer('older:sku', olderSent ? 'doubt' : 'down');
+        jobs.answer('newer:sku', 'doubt');
+        expect(yield* jobs.deliver('older')).toBe('failed');
+        // In their normal order the newer one waits, and the older one for nobody.
+        expect(yield* jobs.waiting()).toEqual({ newerWaits: true, olderWaits: false });
+        expect(yield* jobs.deliver('newer')).toBe('rests');
+        yield* jobs.passable();
+        expect(yield* jobs.deliver('newer')).toBe('failed');
+        jobs.answer('older:sku', 'accepted');
+        // The newer step has been in doubt for five hours. Its job still runs each time it is due.
+        yield* delivered(jobs.idOf('newer'), 'pending', [
+          [5, failed],
+          [1, failed],
+        ]);
+        for (let round = 0; round < 4; round += 1) {
+          expect(yield* jobs.waiting()).toEqual({ newerWaits: false, olderWaits: true });
+          expect(yield* jobs.deliver('older')).toBe('rests');
+          expect(yield* jobs.deliver('newer')).toBe('failed');
+          // A third job of the record has not started, so it lets both go first.
+          expect(yield* jobs.deliver('newest')).toBe('rests');
+          expect(jobs.written).toEqual([]);
+        }
+        if (ends === 'dead') {
+          yield* setDelivery(jobs.idOf('newer'), 'dead');
+          expect(yield* jobs.waiting()).toEqual({ newerWaits: false, olderWaits: false });
+          expect(yield* jobs.deliver('older')).toBe('done');
+          // Its attempts took a day, so it holds the newest job no longer either.
+          yield* jobs.fixture.ageAttempts(jobs.idOf('newer'), 20);
+        } else {
+          jobs.answer('newer:sku', ends);
+          expect(yield* jobs.deliver('newer')).toBe('done');
+          expect(yield* jobs.deliver('older')).toBe('done');
+        }
+        expect(yield* jobs.statuses('older')).toEqual({ sku: status });
+        expect(yield* waits(jobs.idOf('newest'))).toBe(false);
+        expect(yield* jobs.deliver('newest')).toBe('done');
+        expect(jobs.written).toEqual(written);
+      }).pipe(
+        Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+        withStandInDatabaseClock,
+        Effect.scoped,
+      ),
+    );
+  }
 });

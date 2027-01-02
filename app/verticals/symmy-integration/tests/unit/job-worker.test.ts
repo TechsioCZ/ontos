@@ -62,7 +62,12 @@ import { SymmyRequestTenantSchema } from '../../shared/domain/symmy-price-list-b
 import { buildSymmyPriceBatchPlan } from '../../src/persistence/symmy-price-batch-plan.ts';
 import { SymmyCustomerRowsSchema } from '../../shared/domain/symmy-customer-batch.ts';
 import { buildSymmyCustomerPlan, symmyCustomerPlannedOperations } from '../../src/persistence/symmy-customer-plan.ts';
-import type { SymmyCallClaim, symmyJobExecutionStore } from '../../src/persistence/symmy-job-execution-store.ts';
+import type {
+  SymmyCallClaim,
+  SymmyComparedStep,
+  SymmyNewerJobVerdict,
+  symmyJobExecutionStore,
+} from '../../src/persistence/symmy-job-execution-store.ts';
 import {
   SymmyJobExecutionStoreError,
   projectSymmyExecutionJob,
@@ -410,6 +415,8 @@ const harness = () => {
   let olderJobOpen = false;
   /** The steps a newer job has overtaken. */
   const supersededSteps = new Set<string>();
+  /** The steps a newer job has started on and not ended yet. */
+  const undecidedSteps = new Set<string>();
   /** What the claim makes of one effect: held by another delivery, waiting for an earlier order, or refused for good. */
   const lineage = new Map<string, 'busy' | 'free' | 'waiting' | 'refused'>();
   let notified = 0;
@@ -882,10 +889,18 @@ const harness = () => {
         };
         return true;
       }),
-    supersededSteps: (_jobId: string, ids: readonly string[]) =>
+    supersededSteps: (_jobId: string, steps: readonly SymmyComparedStep[]) =>
       Effect.sync(() => {
         statements += 1;
-        return new Set(ids.filter((id) => supersededSteps.has(id)));
+        const verdicts = new Map<string, SymmyNewerJobVerdict>();
+        for (const step of steps) {
+          if (supersededSteps.has(step.effectId)) {
+            verdicts.set(step.effectId, 'overtaken');
+          } else if (undecidedSteps.has(step.effectId)) {
+            verdicts.set(step.effectId, 'undecided');
+          }
+        }
+        return verdicts;
       }),
     waitsForOlder: () =>
       Effect.sync(() => {
@@ -1109,6 +1124,7 @@ const harness = () => {
     systemEligible: (value: boolean) => {
       systemEligible = value;
     },
+    undecidedSteps,
     /** Database work of every delivery so far: tenant transactions, all their statements, and the reads among them. */
     work: () => ({ authorityReads, effectReads, originalEligibilityReads, statements, transactions }),
   };
@@ -3791,6 +3807,28 @@ describe('Symmy bulk owner calls', () => {
         expect(lost.calls.map(({ effectIds }) => effectIds)).toEqual(calls.map((call) => call.map(customerId)));
         expect([0, 1].map((index) => statusOf(sent, index))).toEqual(answers);
       }
+    }),
+  );
+
+  it.effect('keeps a step a newer job has not ended yet out of a call, and takes it out of a lost one', () =>
+    Effect.gen(function* keepsOutUndecided() {
+      const fresh = harness();
+      fresh.replaceJob({ ...customersJob(group(3)), routeKey: 'customersBatch' });
+      fresh.undecidedSteps.add(customerId(1));
+      const owner = bulkOwner(fresh, [{ bulkActionKey, operation }]);
+      const worker = yield* owner.worker;
+      expect(yield* worker.execute({ jobId }, context).pipe(Effect.flip)).toBeInstanceOf(OutboxWorkerDeferred);
+      expect(owner.calls.map(({ effectIds }) => effectIds)).toEqual([[customerId(0), customerId(2)]]);
+      expect(statusOf(fresh, 1)).toBeUndefined();
+      // The newer job was refused, so the step is this job's to write after all.
+      fresh.undecidedSteps.clear();
+      yield* worker.execute({ jobId }, context);
+      expect(owner.calls.map(({ effectIds }) => effectIds)).toEqual([[customerId(0), customerId(2)], [customerId(1)]]);
+      expect([0, 1, 2].map((index) => statusOf(fresh, index))).toEqual([
+        'accepted_change',
+        'accepted_change',
+        'accepted_change',
+      ]);
     }),
   );
 

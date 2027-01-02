@@ -32,6 +32,13 @@ import {
   SymmyPinnedEffectSchema,
 } from '../../shared/domain/symmy-job-execution.ts';
 import { symmyOwnerCallEffects, symmySentEffect } from '../../shared/domain/symmy-bulk-owner-request.ts';
+import {
+  counterpartyProfileOperation,
+  createPartyOperation,
+  onboardOperation,
+  retailProfileOperation,
+  updateOrganizationNameOperation,
+} from '../persistence/symmy-customer-plan.ts';
 import { priceOperation } from '../persistence/symmy-price-list-plan.ts';
 import type {
   SymmyExecutionEffectStateUpdate,
@@ -79,6 +86,7 @@ import type {
   SymmyCallAnswer,
   SymmyJobExecutionStoreError,
   SymmyJobRequest,
+  SymmyNewerJobVerdict,
   SymmyPartOutcomes,
 } from '../persistence/symmy-job-execution-store.ts';
 
@@ -322,6 +330,16 @@ const settledDependencyAccepted = (saved: SavedEffect): boolean => {
   );
 };
 
+/**
+ * Whether a parent lets its dependents run. A company name that ended stale does too: a newer job wrote the name, and
+ * the steps behind it only come after it and read nothing from it.
+ */
+const dependencySatisfied = (saved: SavedEffect): boolean =>
+  settledDependencyAccepted(saved) ||
+  (saved.state === 'settled' &&
+    Option.exists(saved.outcome, ({ status }) => status === 'stale') &&
+    sameOperation(saved.effect.ref.operation, updateOrganizationNameOperation));
+
 interface AdapterOptionalContext {
   inventoryBackendId?: string;
   legalEntityId?: string;
@@ -499,14 +517,6 @@ interface EffectAttempt {
   readonly version: number;
 }
 
-/** A step with its parents, as the question whether a newer job has overtaken it needs it. */
-type WrittenStep = Pick<EffectAttempt, 'dependencies' | 'effect'>;
-/**
- * The step to ask about: of an import of customers the one that names the customer, since a contact and an address are
- * records of their own. In any other job each step stands for itself.
- */
-const supersedableStepOf = ({ routeKey }: SymmyExecutionJob, { dependencies: [parent], effect }: WrittenStep): string =>
-  (routeKey === 'customersBatch' ? (parent?.effect ?? effect) : effect).ref.effectId;
 /**
  * What a job other than an import of customers writes over whatever its owner holds. Catalog itself orders texts and
  * lifecycles by the admission of their jobs, a create only finds what is there, and memberships have their own order.
@@ -522,23 +532,79 @@ const replacesValue = Schema.is(
     'commerce.tax.import-seller-vat-regime-declarations',
   ]),
 );
-/** The steps a newer job has overtaken. */
-const supersededSteps = Effect.fn('SymmyJobWorker.supersededSteps')(function* superseded(
+/** The steps of a customer whose receipt names the Party, customer or profile that later steps write to. */
+const namesTarget = ({ ref }: SymmyPinnedEffect) =>
+  [createPartyOperation, onboardOperation, retailProfileOperation, counterpartyProfileOperation].some((known) =>
+    sameOperation(ref.operation, known),
+  );
+/**
+ * What newer jobs make of the steps of a customer. A contact and an address are records of their own, so the step that
+ * names their customer goes with them. A step that names the target of others is left out only when none of them has to
+ * be written any more: without its receipt they could not be.
+ */
+const customerVerdicts = Effect.fn('SymmyJobWorker.customerVerdicts')(function* customerVerdicts(
   store: SymmyJobExecutionStore,
   job: SymmyExecutionJob,
-  steps: readonly WrittenStep[],
+  effectIds: readonly string[],
 ) {
-  const asked = steps.flatMap((step) => {
-    const { effectId, operation } = step.effect.ref;
-    return job.routeKey === 'customersBatch' || replacesValue(operation.entrypointKey)
-      ? [{ about: supersedableStepOf(job, step), effectId }]
-      : [];
-  });
-  if (asked.length === 0) {
-    return new Set<string>();
+  const links = dependencyLinksOf(job);
+  const saved = new Map<string, SavedEffect>(job.effects.map((entry) => [entry.effect.ref.effectId, entry]));
+  const openDependents = new Map<string, string[]>();
+  for (const { effect, state } of job.effects) {
+    for (const parent of state === 'settled' ? [] : (links.get(effect.ref.effectId) ?? [])) {
+      openDependents.set(parent.effectId, [...(openDependents.get(parent.effectId) ?? []), effect.ref.effectId]);
+    }
   }
-  const overtaken = yield* store.supersededSteps(job.jobId, [...new Set(asked.map(({ about }) => about))]);
-  return new Set(asked.flatMap(({ about, effectId }) => (overtaken.has(about) ? [effectId] : [])));
+  const dependentsOf = (effectId: string): readonly string[] => {
+    const entry = saved.get(effectId);
+    return entry !== undefined && namesTarget(entry.effect) ? (openDependents.get(effectId) ?? []) : [];
+  };
+  // A Set also visits what is added to it while it is walked.
+  const asked = new Set(effectIds);
+  for (const effectId of asked) {
+    for (const dependent of dependentsOf(effectId)) {
+      asked.add(dependent);
+    }
+  }
+  const verdicts = yield* store.supersededSteps(
+    job.jobId,
+    [...asked].map((effectId) => ({ customerEffectId: links.get(effectId)?.[0]?.effectId ?? effectId, effectId })),
+  );
+  const verdictOf = (effectId: string): SymmyNewerJobVerdict | undefined => {
+    const own = verdicts.get(effectId);
+    if (own !== 'overtaken') {
+      return own;
+    }
+    const dependents = new Set(dependentsOf(effectId).map(verdictOf));
+    if (dependents.has(undefined)) {
+      return undefined;
+    }
+    return dependents.has('undecided') ? 'undecided' : own;
+  };
+  return new Map(
+    effectIds.flatMap((effectId) => {
+      const verdict = verdictOf(effectId);
+      return verdict === undefined ? [] : [[effectId, verdict] as const];
+    }),
+  );
+});
+/** What newer jobs make of these steps of a job. A step without a verdict is the job's to write now. */
+const newerJobVerdicts = Effect.fn('SymmyJobWorker.newerJobVerdicts')(function* newerJobVerdicts(
+  store: SymmyJobExecutionStore,
+  job: SymmyExecutionJob,
+  effects: readonly SymmyPinnedEffect[],
+) {
+  if (job.routeKey === 'customersBatch') {
+    return yield* customerVerdicts(
+      store,
+      job,
+      effects.map(({ ref }) => ref.effectId),
+    );
+  }
+  const asked = effects.flatMap(({ ref: { effectId, operation } }) =>
+    replacesValue(operation.entrypointKey) ? [{ customerEffectId: effectId, effectId }] : [],
+  );
+  return asked.length === 0 ? new Map<string, SymmyNewerJobVerdict>() : yield* store.supersededSteps(job.jobId, asked);
 });
 /**
  * How a step ends that a newer job has overtaken: its value is older than what the record holds. Only one its owner
@@ -551,7 +617,7 @@ const supersededOutcome = ({ ref }: SymmyPinnedEffect): SymmyExecutionOutcome =>
 });
 
 /** After a recovery, one transaction answers whether the claim may call its owner now and what the effect recorded. */
-const readOriginalAuthority = ({ claimToken, dependencies, effect, job, ledger, version }: EffectAttempt) =>
+const readOriginalAuthority = ({ claimToken, effect, job, ledger, version }: EffectAttempt) =>
   ledger.transact(
     Effect.fn('SymmyJobWorker.currentOriginalAuthority')(function* currentAuthority(store, scope) {
       const canExecuteNewEffects =
@@ -561,8 +627,8 @@ const readOriginalAuthority = ({ claimToken, dependencies, effect, job, ledger, 
         canExecuteNewEffects,
         stored: canExecuteNewEffects ? yield* store.readEffect(job.jobId, effect.ref.effectId) : Option.none(),
       };
-      const overtaken = yield* supersededSteps(store, job, [{ dependencies, effect }]);
-      return { authority, superseded: overtaken.size > 0 };
+      const verdicts = yield* newerJobVerdicts(store, job, [effect]);
+      return { authority, verdict: verdicts.get(effect.ref.effectId) };
     }),
   );
 
@@ -730,8 +796,11 @@ const recoverOrExecute = Effect.fn('SymmyJobWorker.recoverOrExecute')(function* 
     return yield* symmyJobWorkerUnavailable();
   }
   // Read after the recovery and immediately before the owner call: an authority recovery saw is never reused here.
-  const { authority, superseded } = yield* readOriginalAuthority(attempt);
-  return superseded ? supersededOutcome(attempt.effect) : yield* executeNewEffect(attempt, authority);
+  const { authority, verdict } = yield* readOriginalAuthority(attempt);
+  if (verdict === 'undecided') {
+    return verdict;
+  }
+  return verdict === 'overtaken' ? supersededOutcome(attempt.effect) : yield* executeNewEffect(attempt, authority);
 });
 
 // Native adapters persist their executor and request identity before any Action HTTP call.
@@ -847,6 +916,10 @@ const hasOwnerRequest = (saved: SavedEffect): boolean => {
 const hasOwnerAttempt = (saved: SavedEffect): boolean =>
   hasOwnerRequest(saved) || Option.isSome(saved.resolvedEffect ?? Option.none());
 
+/** Whether an earlier claim may have sent the step: it is then recovered before anything else is decided about it. */
+const mayBeSent = (saved: SavedEffect): boolean =>
+  saved.state !== 'planned' && saved.state !== 'blocked' && hasOwnerRequest(saved);
+
 const priceInstantMillis = (effectiveFrom: string) => DateTime.toEpochMillis(DateTime.makeUnsafe(effectiveFrom));
 
 /** The price identity is already fixed before its Product or Price Group dependency is resolved. */
@@ -906,7 +979,7 @@ const beginEffect = Effect.fn('SymmyJobWorker.beginEffect')(function* begin(
   scope: OutboxWorkerTenantScopeView,
   store: SymmyJobExecutionStore,
   job: SymmyExecutionJob,
-  { dependencies, saved }: ReadyEffect,
+  saved: SavedEffect,
   claimToken: string,
   dependencyRejected: boolean,
 ): Effect.fn.Return<
@@ -916,6 +989,10 @@ const beginEffect = Effect.fn('SymmyJobWorker.beginEffect')(function* begin(
   | Effect.Error<ReturnType<typeof originalPrincipalEligible>>
 > {
   const { effectId } = saved.effect.ref;
+  const verdict = (yield* newerJobVerdicts(store, job, [saved.effect])).get(effectId);
+  if (verdict === 'undecided' && !dependencyRejected && !mayBeSent(saved)) {
+    return { status: 'waiting' };
+  }
   const claim = yield* store.claim(job.jobId, effectId, claimToken);
   if (claim.mode === 'waiting' || claim.mode === 'settled') {
     return { status: claim.mode === 'settled' ? 'alreadySettled' : 'waiting' };
@@ -928,7 +1005,7 @@ const beginEffect = Effect.fn('SymmyJobWorker.beginEffect')(function* begin(
     return { status: 'refused' };
   }
   const { version } = claim;
-  if ((yield* supersededSteps(store, job, [{ dependencies, effect }])).size > 0) {
+  if (verdict === 'overtaken') {
     const held = yield* claimedState(store, job, saved, version);
     if (Option.exists(held, (current) => !hasOwnerRequest(current))) {
       yield* requireApplied(store.settle(job.jobId, effectId, claimToken, version, supersededOutcome(effect)));
@@ -1032,12 +1109,23 @@ const endAttempt = Effect.fn('SymmyJobWorker.endAttempt')(function* end<Requirem
   return yield* settleAttempt(attempt, outcome);
 });
 
-const finishAttempt = (attempt: EffectAttempt, saved: SavedEffect) =>
-  endAttempt(
-    attempt,
-    saved,
-    recoverOrExecute(attempt).pipe(Effect.flatMap((answer) => storeDeferredFacts(attempt, answer))),
-  );
+const finishAttempt = Effect.fn('SymmyJobWorker.finishAttempt')(function* finish(
+  attempt: EffectAttempt,
+  saved: SavedEffect,
+) {
+  const answer = yield* Effect.result(recoverOrExecute(attempt));
+  if (Result.isFailure(answer)) {
+    return yield* endAttempt(attempt, saved, Effect.fail(answer.failure));
+  }
+  const { success } = answer;
+  if (success === 'undecided') {
+    // Its owner has not written it, and a newer job has not ended the same step yet. A later delivery recovers it again.
+    yield* attempt.ledger.abandon;
+    yield* releaseAttempt(attempt, 'indeterminate');
+    return 'waiting' as const;
+  }
+  return yield* endAttempt(attempt, saved, storeDeferredFacts(attempt, success));
+});
 
 /** Why a claim that holds nothing ends its effect's attempt, or nothing when the effect is settled. */
 const unclaimed = (status: Exclude<BegunEffect['status'], 'claimed'>): Effect.Effect<void, SymmyJobWorkerError> => {
@@ -1060,7 +1148,7 @@ const processEffect = Effect.fn('SymmyJobWorker.processEffect')(function* proces
   if (dependencies.some((entry) => entry.state !== 'settled')) {
     return yield* symmyJobWorkerUnavailable();
   }
-  const dependencyRejected = !dependencies.every(settledDependencyAccepted);
+  const dependencyRejected = !dependencies.every(dependencySatisfied);
   if (!dependencyRejected) {
     yield* adapterFor(saved.effect);
     const due = futureInitialPrice(saved);
@@ -1079,7 +1167,7 @@ const processEffect = Effect.fn('SymmyJobWorker.processEffect')(function* proces
       scope,
       persistence.storeFor(scope.routineInvoker, scope.tenantId),
       job,
-      { dependencies, saved },
+      saved,
       claimToken,
       dependencyRejected,
     ),
@@ -1123,6 +1211,8 @@ interface EndedMember {
   readonly alreadySettled?: boolean;
   readonly effectId: string;
   readonly result: Result.Result<void, SymmyJobWorkerError>;
+  /** Not claimed: a newer job has not ended the same step yet. */
+  readonly waiting?: boolean;
 }
 /** How a call goes on: sent, or ended without being sent because Core holds what became of it. */
 interface OpenedCall {
@@ -1256,7 +1346,7 @@ const failMembers = (
 const claimCall = Effect.fn('SymmyJobWorker.claimCall')(function* claimMembers(
   context: OutboxWorkerHandlerContext,
   job: SymmyExecutionJob,
-  { members }: ReadyCall,
+  { members, status }: ReadyCall,
   readPrincipal: CachedSystemPrincipal,
 ) {
   const crypto = yield* SecureRandom.SecureRandom;
@@ -1266,16 +1356,23 @@ const claimCall = Effect.fn('SymmyJobWorker.claimCall')(function* claimMembers(
     context,
     Effect.fnUntraced(function* claimInScope(scope) {
       const store = persistence.storeFor(scope.routineInvoker, scope.tenantId);
-      const ids = members.map(({ saved }) => saved.effect.ref.effectId);
-      const rows = yield* store.claimCall(job.jobId, ids, claimToken);
-      const steps = members.map(({ dependencies, saved }) => ({ dependencies, effect: saved.effect }));
-      const { eligible, superseded } = yield* Effect.all(
-        { eligible: originalPrincipalEligible(scope, job), superseded: supersededSteps(store, job, steps) },
-        { concurrency: 1 },
+      const effects = members.map(({ saved }) => saved.effect);
+      const verdicts = yield* newerJobVerdicts(store, job, effects);
+      // A call that was sent is recovered whole, whatever a newer job does.
+      const waiting = effects.flatMap(({ ref: { effectId } }) =>
+        status === 'new' && verdicts.get(effectId) === 'undecided' ? [effectId] : [],
       );
+      const claiming = members.filter(({ saved }) => !waiting.includes(saved.effect.ref.effectId));
+      const waits = new Map<string, BegunEffect>(waiting.map((effectId) => [effectId, { status: 'waiting' }]));
+      if (claiming.length === 0) {
+        return waits;
+      }
+      const ids = claiming.map(({ saved }) => saved.effect.ref.effectId);
+      const rows = yield* store.claimCall(job.jobId, ids, claimToken);
+      const eligible = yield* originalPrincipalEligible(scope, job);
       return yield* Effect.reduce(
-        members,
-        () => new Map<string, BegunEffect>(),
+        claiming,
+        () => waits,
         Effect.fnUntraced(function* acceptClaim(begun, { saved }) {
           const { effectId } = saved.effect.ref;
           const row = rows.get(effectId);
@@ -1291,7 +1388,7 @@ const claimCall = Effect.fn('SymmyJobWorker.claimCall')(function* claimMembers(
             return yield* symmyJobWorkerUnavailable();
           }
           const { version } = stored;
-          if (superseded.has(effectId) && !hasOwnerRequest(stored)) {
+          if (verdicts.get(effectId) === 'overtaken' && !hasOwnerRequest(stored)) {
             yield* requireApplied(
               store.settle(job.jobId, effectId, claimToken, version, supersededOutcome(stored.effect)),
             );
@@ -1317,6 +1414,10 @@ const claimCall = Effect.fn('SymmyJobWorker.claimCall')(function* claimMembers(
     Effect.fnUntraced(function* attemptOf({ dependencies, saved }) {
       const { effect } = saved;
       const claim = claims.get(effect.ref.effectId) ?? { status: 'refused' };
+      if (claim.status === 'waiting') {
+        const ended: EndedMember = { effectId: effect.ref.effectId, result: Result.void, waiting: true };
+        return { ended: [ended], held: [] };
+      }
       if (claim.status !== 'claimed') {
         const ended: EndedMember = {
           alreadySettled: claim.status === 'settled',
@@ -1445,17 +1546,14 @@ type ReopenedCall =
   | { readonly opened: OpenedCall; readonly status: 'send' }
   /** Core rejected the call for good before it wrote anything. */
   | { readonly status: 'rejected' }
-  /** Core holds no answer of the call, and not every effect of it may be sent again: a newer job overtook `superseded`. */
+  /**
+   * Core holds no answer of the call, and not every effect of it may be sent again: a newer job overtook `superseded`,
+   * or has not ended the same step yet.
+   */
   | { readonly status: 'overtaken'; readonly superseded: ReadonlySet<string> };
-/** The effects of a call with their parents, those this delivery does not hold included. */
-const callSteps = (job: SymmyExecutionJob, { effectIds }: SymmyOwnerCall): readonly WrittenStep[] => {
-  const links = dependencyLinksOf(job);
-  const saved = new Map<string, SavedEffect>(job.effects.map((entry) => [entry.effect.ref.effectId, entry]));
-  return effectIds.flatMap((effectId) => {
-    const effect = saved.get(effectId)?.effect;
-    return effect === undefined ? [] : [{ dependencies: dependenciesFor(links, saved, effect), effect }];
-  });
-};
+/** The effects of a call, those this delivery does not hold included. */
+const callEffects = (job: SymmyExecutionJob, { effectIds }: SymmyOwnerCall): readonly SymmyPinnedEffect[] =>
+  job.effects.flatMap(({ effect }) => (effectIds.includes(effect.ref.effectId) ? [effect] : []));
 /**
  * Whether an effect left a call its owner never committed: it ended as overtaken, or was released to go out in another
  * call. An earlier delivery may have stopped between the two, with the other effects still pinned.
@@ -1483,7 +1581,7 @@ const reopenCall = Effect.fn('SymmyJobWorker.reopenCall')(function* reopenPinned
   const known = new Map<string, Option.Option<SavedEffect>>(
     held.map(({ attempt, saved }) => [saved.effect.ref.effectId, attempt.authority.stored]),
   );
-  const { mayExecute, original, states, superseded } = yield* ledger.transact(
+  const { mayExecute, original, states, verdicts } = yield* ledger.transact(
     Effect.fnUntraced(function* readPinnedCall(store, scope) {
       const read = yield* scope.readOriginalActionInvocation(originalCallOf(bulk, call, identity));
       return {
@@ -1500,7 +1598,7 @@ const reopenCall = Effect.fn('SymmyJobWorker.reopenCall')(function* reopenPinned
             }),
           { concurrency: 1 },
         ),
-        superseded: yield* supersededSteps(store, job, callSteps(job, call)),
+        verdicts: yield* newerJobVerdicts(store, job, callEffects(job, call)),
       };
     }),
   );
@@ -1509,8 +1607,11 @@ const reopenCall = Effect.fn('SymmyJobWorker.reopenCall')(function* reopenPinned
   }
   const open = original === undefined || original === 'received' || original === 'running';
   const members = states.flatMap(Option.toArray);
-  if (open && (superseded.size > 0 || members.some((member) => leftCall(call, member)))) {
-    return { status: 'overtaken', superseded };
+  if (open && (verdicts.size > 0 || members.some((member) => leftCall(call, member)))) {
+    return {
+      status: 'overtaken',
+      superseded: new Set([...verdicts].flatMap(([effectId, verdict]) => (verdict === 'overtaken' ? [effectId] : []))),
+    };
   }
   const effects = Option.getOrUndefined(symmyOwnerCallEffects(call, members));
   if (effects === undefined || (original !== 'succeeded' && !(open && mayExecute))) {
@@ -1694,8 +1795,8 @@ const sendCall = Effect.fn('SymmyJobWorker.sendCall')(function* sendOpenedCall(
 });
 
 /**
- * Ends a call that is not sent again because a newer job has overtaken some of its effects. The others leave it, to be
- * sent in a call of their own: a call is repeated whole or not at all.
+ * Ends a call that is not sent again because a newer job has overtaken some of its effects or may still. The others
+ * leave it, to wait or to be sent in a call of their own: a call is repeated whole or not at all.
  */
 const endOvertaken = (members: readonly CallMember[], superseded: ReadonlySet<string>) =>
   Effect.forEach(
@@ -2011,7 +2112,7 @@ interface ExecutionWave extends SymmyWaveSnapshot {
   readonly retryUntilMs: number;
   /** Successful, fenced ledger settlements made by this delivery, not merely seen on refresh. */
   readonly settlements: number;
-  /** A membership waits for an earlier order of its lineage. */
+  /** A membership waits for an earlier order of its lineage, or a step for the same step of a newer job. */
   readonly waiting: boolean;
 }
 type WaveProgress = Pick<ExecutionWave, 'firstFailure' | 'waiting' | 'priceWakeAtMs'>;
@@ -2090,7 +2191,7 @@ const executeReadyCall = Effect.fn('SymmyJobWorker.executeReadyCall')(function* 
 ): Effect.fn.Return<readonly RanEffect[], never, WorkerRequirements> {
   const ended = yield* processCall(context, current, call, readPrincipal, waveEnd);
   const pause = yield* retryPause;
-  return ended.map(({ alreadySettled, effectId, result }) => ({
+  return ended.map(({ alreadySettled, effectId, result, waiting }) => ({
     effectId,
     result: Result.match(result, {
       onFailure: (failure) => ({
@@ -2098,7 +2199,12 @@ const executeReadyCall = Effect.fn('SymmyJobWorker.executeReadyCall')(function* 
         failure: Option.some(failure),
         retry: nextRetry(failure, retries.get(effectId), pause),
       }),
-      onSuccess: () => (alreadySettled === true ? idleEffect : settledEffect),
+      onSuccess: () => {
+        if (waiting === true) {
+          return { ...idleEffect, waiting };
+        }
+        return alreadySettled === true ? idleEffect : settledEffect;
+      },
     }),
   }));
 });
@@ -2158,7 +2264,7 @@ const readyUnits = (
   const units: ReadyUnit[] = [];
   const open = new Map<string, ReadyEffect[]>();
   for (const entry of ready) {
-    const unit = entry.dependencies.every(settledDependencyAccepted) ? callFor(adapters, entry, now) : Option.none();
+    const unit = entry.dependencies.every(dependencySatisfied) ? callFor(adapters, entry, now) : Option.none();
     if (Option.isNone(unit)) {
       units.push({ kind: 'effect', ready: entry });
     } else {
@@ -2465,6 +2571,15 @@ const loadDelivered = Effect.fn('SymmyJobWorker.loadDelivered')(function* loadDe
     : yield* job.failure;
 });
 
+/** How many steps ended stale. */
+const countStale = (effects: Iterable<SavedEffect>) => {
+  let count = 0;
+  for (const { outcome, state } of effects) {
+    count += state === 'settled' && Option.exists(outcome, ({ status }) => status === 'stale') ? 1 : 0;
+  }
+  return count;
+};
+
 /**
  * Counts a delivery toward the turns of the two classes, one that only waits for an older job too: a queue of waiting
  * jobs must not keep the other class from its turn. One whose job was not read counts for the class it was called for.
@@ -2538,6 +2653,10 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
     if (initial.current.routeKey === 'productsBatch') {
       yield* observeProductCompletion(initial.current, final.savedEffects, final.settlements);
     }
+    const stale = countStale(final.savedEffects.values()) - countStale(initial.savedEffects.values());
+    if (stale > 0) {
+      yield* Effect.logInfo({ boundary, event: 'symmy.job.steps_ended_stale', jobId: payload.jobId, steps: stale });
+    }
     // A scheduled price must not turn a real sibling failure into budget-free retries.
     if (!final.waiting && Option.isSome(final.firstFailure)) {
       return yield* final.firstFailure.value;
@@ -2545,7 +2664,8 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
     // A membership that waits for an earlier order of its lineage keeps the delivery alive, whatever else the job did:
     // the delivery is deferred, as for a notification not yet due, and spends none of its retry budget, so a sibling
     // that fails on the last attempt cannot leave the waiting membership without a wake. The claim bounds the wait and
-    // then refuses the membership for good, after which a failure counts again.
+    // then refuses the membership for good, after which a failure counts again. A step that waits for a newer job waits
+    // the same way, at most until the newer job has settled it or spent its own attempts.
     if ((final.waiting || final.priceWakeAtMs !== null) && final.unsettled.length !== 0) {
       const now = yield* Clock.currentTimeMillis;
       const retryWake = final.waiting ? now + membershipOrderWaitMs : Infinity;
