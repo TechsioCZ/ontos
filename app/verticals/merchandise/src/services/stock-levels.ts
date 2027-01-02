@@ -159,10 +159,15 @@ export const isOfferedVariant = (
   { active, catalogVariantId }: Pick<ProductVariant, 'active' | 'catalogVariantId'>,
 ): boolean => active !== false && !lacksPrice(hold, catalogVariantId);
 
-/** Whether the shop has a price to sell the product at: that of an offered variant, or its own when it has none. */
+/**
+ * Whether the shop has a price to sell the product at: that of an offered variant, or its own when it has none. Catalog
+ * variants count before their first price comes: a product that became a group never sells at the price it had alone.
+ */
 export const hasOfferedPrice = (product: Product): boolean => {
   const variants = realVariantsOf(product);
-  return variants.length > 0
+  const isGroup =
+    variants.length > 0 || (product.variants ?? []).some(({ catalogVariantId }) => catalogVariantId !== undefined);
+  return isGroup
     ? variants.some((variant) => variant.priceMinor > 0 && isOfferedVariant(product.priceHold, variant))
     : product.currentPriceMinor > 0 && !lacksPrice(product.priceHold, product.catalogVariantId);
 };

@@ -634,6 +634,20 @@ it.effect('hides only the AKROS variants without a price, and the product once n
   }),
 );
 
+it.effect('hides an AKROS product that became a group of variants none of which has a price yet', () =>
+  Effect.gen(function* becameGroup() {
+    const shop = akrosShop();
+    const split = (first: Partial<Variant>) => shop.run(source([variant(first, 'V2'), variant(missing(2), 'V3')]));
+    yield* shop.run(one({ ...costs(10_000, 1), stockOnHand: 0 }));
+    expect(shop.shown()).toEqual([]);
+    yield* split(missing(2));
+    expect(shop.product().variants).toHaveLength(2);
+    expect(shop.shown()).toBeUndefined();
+    yield* split(costs(20_000, 3));
+    expect(shop.shown()).toEqual(['ERP-V2']);
+  }),
+);
+
 it.effect('sells no old price of an AKROS variant that is unlinked while it waits for one', () =>
   Effect.gen(function* unlinkedVariant() {
     const shop = akrosShop();
