@@ -488,7 +488,7 @@ it.live('shows a variant that waits for its price in no listing, search, product
     Effect.gen(function* unpricedHidden() {
       const cards = yield* catalogPage(fixture, { fields: 'card' });
       expect(staffProductIds(cards)).toEqual(['p1']);
-      expect(firstVariantSummary(cards)).toMatchObject({ count: 1, minNetPriceMinor: 200 });
+      expect(firstVariantSummary(cards)).toMatchObject({ count: 1, minNetPriceMinor: Option.some(200) });
       expect(cards.products[0]?.storefrontVariantPreview?.variants.map(({ id }) => id)).toEqual(['sells']);
       expect(yield* idsOf(fixture, { categorySlug: 'metricke' })).toEqual(['p1']);
       expect(yield* idsOf(fixture, { q: 'WAITS' })).toEqual([]);
