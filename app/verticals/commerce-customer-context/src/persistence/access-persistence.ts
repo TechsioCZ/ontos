@@ -51,7 +51,10 @@ import type {
   VerifiedInvitationClaimAttestation,
 } from '../../shared/domain/invitation-contract.ts';
 import { CounterpartyPermissionCodeSchema } from '../../shared/domain/permission-catalog.ts';
-import { counterpartyInvitationClaimServicesForTransaction } from './invitation-claim-authority-persistence.ts';
+import {
+  counterpartyInvitationClaimServicesForTransaction,
+  requireInviterAuthority,
+} from './invitation-claim-authority-persistence.ts';
 import {
   PRICING_CUSTOMER_ALTERNATIVES_PORTAL_ROLE,
   PRICING_CUSTOMER_PORTAL_ROLE,
@@ -74,7 +77,6 @@ import type {
 
 const timestampSchema = Schema.Union([Schema.Date, Schema.String]);
 const customerContextModuleKey = 'commerce.customer-context';
-const accessManagementPermission = 'counterparty.access.manage' as const;
 const counterpartyModuleKey = 'party.registry' as const;
 const counterpartyResourceType = 'party.registry.counterparty' as const;
 const invitationProofVersion = 'commerce-invitation-proof.v1' as const;
@@ -687,7 +689,6 @@ const attestationMatchesInviterAuthority = (
   inviter: PrincipalRef,
 ): boolean =>
   attestation.inviterAuthority.decision === 'ALLOWED' &&
-  attestation.inviterAuthority.permission === accessManagementPermission &&
   attestation.inviterAuthority.inviter.tenantId === inviter.tenantId &&
   attestation.inviterAuthority.inviter.principalId === inviter.principalId;
 
@@ -705,39 +706,19 @@ const attestationMatchesClaim = (
 const requireCurrentInviterAuthority = (
   dependencies: CounterpartyAccessPersistenceContext,
   inviter: PrincipalRef,
-  counterpartyRef: CounterpartyRef,
-  permissionScope: CounterpartyPermissionScope,
-): Effect.Effect<void, CounterpartyAccessDomainError> => {
-  if (!isTrustedPermissionScope(dependencies, permissionScope) || dependencies.currentOwnerAccess === undefined) {
-    // The owner's grant rows are the only authority for a Counterparty-scoped capability, so a
-    // missing owner reader is an unavailable deployment seam, never an allow (O67-Q1).
-    return Effect.fail(accessUnavailable());
-  }
-  return dependencies
-    .currentOwnerAccess({
-      counterpartyRef,
-      legalEntityId: dependencies.scope.legalEntityId,
-      permission: accessManagementPermission,
-      principal: inviter,
-      scope: permissionScope,
-    })
-    .pipe(
-      Effect.flatMap((decision): Effect.Effect<void, CounterpartyAccessDomainError> => {
-        if (decision === 'DENIED') {
-          return Effect.fail(
-            violation(
-              'inviter_authority_denied',
-              'The inviter no longer holds Counterparty access management authority',
-            ),
-          );
-        }
-        if (decision === 'UNAVAILABLE') {
-          return Effect.fail(accessUnavailable());
-        }
-        return Effect.void;
-      }),
-    );
-};
+  invitation: Pick<ClaimCounterpartyAccessInvitationInput, 'counterpartyRef' | 'invitationRef' | 'scope'>,
+): Effect.Effect<void, CounterpartyAccessDomainError> =>
+  isTrustedPermissionScope(dependencies, invitation.scope)
+    ? Effect.asVoid(
+        requireInviterAuthority(dependencies, {
+          counterpartyRef: invitation.counterpartyRef,
+          invitationId: invitation.invitationRef.resourceId,
+          inviter,
+          legalEntityId: dependencies.scope.legalEntityId,
+          scope: invitation.scope,
+        }),
+      )
+    : Effect.fail(accessUnavailable());
 
 /** Minimum owner-local database capability; Actions never receive this object. */
 export interface CounterpartyAccessScopedRoutineInvoker {
@@ -1269,7 +1250,7 @@ const grantInvitationClaimPermissions = Effect.fn('AccessPersistence.grantInvita
     row: InvitationMutationRow,
     inviter: PrincipalRef,
   ) {
-    yield* requireCurrentInviterAuthority(dependencies, inviter, input.counterpartyRef, input.scope);
+    yield* requireCurrentInviterAuthority(dependencies, inviter, input);
     const grants = yield* Effect.forEach(
       row.requested_permission_codes,
       (permission) =>
@@ -1289,7 +1270,7 @@ const grantInvitationClaimPermissions = Effect.fn('AccessPersistence.grantInvita
         ),
       { concurrency: 1 },
     );
-    yield* requireCurrentInviterAuthority(dependencies, inviter, input.counterpartyRef, input.scope);
+    yield* requireCurrentInviterAuthority(dependencies, inviter, input);
     return grants;
   },
 );

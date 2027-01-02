@@ -630,7 +630,10 @@ const invitationIssuedForCompany = (tenantId: string, legalEntityId: string, del
     and issued.action_invocation_id = ie.action_invocation_id
     and issued.action_invocation_id::text = m.payload_json #>> '{delivery,issueActionInvocationId}'
     and issued.status = 'succeeded' and issued.legal_entity_id = ${legalEntityId}::uuid
-    and issued.action_key in (${INVITATION_EVIDENCE.issueActions[0]}, ${INVITATION_EVIDENCE.issueActions[1]})
+    and issued.action_key in (${sql.join(
+      INVITATION_EVIDENCE.issueActions.map((actionKey) => sql`${actionKey}`),
+      sql`, `,
+    )})
   join core.outbox_messages im on im.tenant_id = ie.tenant_id and im.domain_event_id = ie.domain_event_id
     and im.producer_module_key = ${INVITATION_EVIDENCE.customerContext}
     and im.topic = ${INVITATION_EVIDENCE.deliveryRequestedTopic}

@@ -147,6 +147,7 @@ const EXPECTED_RUNTIME_ROUTINES = [
   'read_guest_attribution',
   'read_guest_session',
   'read_invitation_acceptance_replay',
+  'read_invitation_b2b_approval',
   'read_invitation_claim_redemptions',
   'read_invitation_delivery_state',
   'read_invitation_proof_release',

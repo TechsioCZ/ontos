@@ -24,6 +24,7 @@ export const INVITATION_EVIDENCE = {
   intentPreparedEvent: 'communications.core.message-intent-prepared.v1',
   intentResourceType: 'communications.core.message-intent',
   issueActions: [
+    'commerce.customer-context.approve-b2b-registration',
     'commerce.customer-context.create-counterparty-access-invitation',
     'commerce.customer-context.resend-counterparty-access-invitation',
   ],

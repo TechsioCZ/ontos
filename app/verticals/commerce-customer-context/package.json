@@ -26,6 +26,7 @@
     "./api/admit-customer-group-membership-snapshot-action/client": "./src/api/admit-customer-group-membership-snapshot-action-client.ts",
     "./api/apply-customer-group-membership-source-action": "./shared/apis/apply-customer-group-membership-source-action.ts",
     "./api/apply-customer-group-membership-source-action/client": "./src/api/apply-customer-group-membership-source-action-client.ts",
+    "./api/approve-b2b-registration-action/client": "./src/api/approve-b2b-registration-action-client.ts",
     "./api/assign-counterparty-price-group-action": "./shared/apis/assign-counterparty-price-group-action.ts",
     "./api/assign-counterparty-price-group-action/client": "./src/api/assign-counterparty-price-group-action-client.ts",
     "./api/assign-customer-price-group-action": "./shared/apis/assign-customer-price-group-action.ts",

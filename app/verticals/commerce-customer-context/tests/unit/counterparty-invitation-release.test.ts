@@ -78,9 +78,15 @@ const transaction = (
   release: ScriptedReleaseRow | undefined,
   grants: Option.Option<readonly (typeof grantRow)[]>,
   asked: string[],
+  approved: boolean,
 ): CounterpartyAccessScopedRoutineInvoker => ({
   invoke: (routine) => {
     asked.push(routine.routineKey);
+    if (routine.routineKey === 'counterparty-invitation-proof.read-b2b-approval') {
+      return Schema.decodeUnknownEffect(Schema.Array(Schema.toType(routine.resultSchema)))([{ approved }]).pipe(
+        Effect.orDie,
+      );
+    }
     const rows: Option.Option<readonly (ScriptedReleaseRow | typeof grantRow)[]> =
       routine.routineKey === 'counterparty-invitation-proof.read-release'
         ? Option.some(release === undefined ? [] : [release])
@@ -106,12 +112,13 @@ const judge = (
   release: ScriptedReleaseRow | undefined,
   grants: Option.Option<readonly (typeof grantRow)[]>,
   sealer?: Pick<CounterpartyInvitationProofSealerService, 'open'>,
+  approved = false,
 ) =>
   Effect.gen(function* judgeRelease() {
     const asked: string[] = [];
     const opened: string[] = [];
     const answer = yield* releaseCounterpartyInvitationProof(
-      transaction(release, grants, asked),
+      transaction(release, grants, asked, approved),
       scope,
       subject,
       sealer ?? openingSealer(opened),
@@ -145,6 +152,13 @@ it.effect('opens the proof only while the inviter still manages the access', () 
     const lost = yield* judge(releasableRow, Option.some([]));
     expect(lost.answer).toEqual(Result.succeed({ kind: 'REFUSED', reason: 'AUTHORITY_LOST' }));
     expect(lost.opened).toEqual([]);
+  }),
+);
+
+it.effect('releases the proof of a B2B approval although its approver holds no grant on the company', () =>
+  Effect.gen(function* approvedRegistration() {
+    const released = yield* judge({ ...releasableRow, contact_rule: 'B2B_APPROVAL' }, Option.some([]), undefined, true);
+    expect(released.answer).toMatchObject({ success: { contactRule: 'B2B_APPROVAL', kind: 'RELEASED' } });
   }),
 );
 

@@ -11269,6 +11269,34 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.customer-context.b2b-registration.approve",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose"
+            ],
+            "placement": {
+              "group": "counterparty-access",
+              "level": "manage"
+            },
+            "risk": "critical",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.approve-b2b-registration",
+            "moduleKey": "commerce.customer-context",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.customer-context.billing-address.clear-default",
             "kind": "action",
             "modes": [

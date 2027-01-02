@@ -36,8 +36,11 @@ export const invitationContactPointOf = (delivery: {
  * Which rule admitted the invitation's contact (#1405, owner decision 2026-12-02 "Invitation inviters"): a portal (customer)
  * administrator may use only a contact Party Registry ties to the Counterparty's company (`COMPANY_TIE`); staff keep the
  * Party-read rule (`PARTY_READ`). The rule is recorded with the proof, so the release asks the tie only of a tie-admitted one.
+
+ * `B2B_APPROVAL` (#2493): staff approved a B2B registration. The contact must be tied to the company, as for a portal
+ * administrator, and the approval itself is the authority of the invitation: its approver holds no right on the company.
  */
-export const InvitationContactRuleSchema = Schema.Literals(['COMPANY_TIE', 'PARTY_READ']);
+export const InvitationContactRuleSchema = Schema.Literals(['COMPANY_TIE', 'PARTY_READ', 'B2B_APPROVAL']);
 export type InvitationContactRule = typeof InvitationContactRuleSchema.Type;
 
 /**

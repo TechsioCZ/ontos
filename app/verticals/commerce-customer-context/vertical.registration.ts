@@ -12,6 +12,7 @@ import { administerPaymentTermPolicyAction } from './src/actions/administer-paym
 import { administerPurchaseCurrencyPolicyAction } from './src/actions/administer-purchase-currency-policy.action.ts';
 import { admitCustomerGroupMembershipSnapshotAction } from './src/actions/admit-customer-group-membership-snapshot.action.ts';
 import { applyCustomerGroupMembershipSourceAction } from './src/actions/apply-customer-group-membership-source.action.ts';
+import { approveB2bRegistrationAction } from './src/actions/approve-b2b-registration.action.ts';
 import { archiveCustomerGroupAction } from './src/actions/archive-customer-group.action.ts';
 import { archiveCustomerProfileAction } from './src/actions/archive-customer-profile.action.ts';
 import { assignCommerceQuantityRuleAction } from './src/actions/assign-commerce-quantity-rule.action.ts';
@@ -220,6 +221,7 @@ export const commerceCustomerContextRegistration = defineVerticalRuntimeRegistra
     administerPurchaseCurrencyPolicyAction,
     admitCustomerGroupMembershipSnapshotAction,
     applyCustomerGroupMembershipSourceAction,
+    approveB2bRegistrationAction,
     archiveCustomerGroupAction,
     archiveCustomerProfileAction,
     assignCommerceQuantityRuleAction,

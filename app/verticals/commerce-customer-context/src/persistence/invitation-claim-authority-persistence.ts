@@ -30,10 +30,14 @@ import type {
   CounterpartyInvitationProofRegistrationInput,
 } from '../../shared/domain/invitation-proof-lifecycle.ts';
 import {
+  B2B_REGISTRATION_APPROVAL_CAPABILITY,
   CounterpartyAccessInvitationDeliveryMethodSchema,
   InvitationClaimProofReferenceSchema,
 } from '../../shared/domain/invitation-contract.ts';
-import type { VerifiedInvitationClaimAttestation } from '../../shared/domain/invitation-contract.ts';
+import type {
+  InviterAuthorityPermission,
+  VerifiedInvitationClaimAttestation,
+} from '../../shared/domain/invitation-contract.ts';
 import { InvitationContactRuleSchema } from '../../shared/domain/invitation-contact-reference.ts';
 import { CounterpartyPermissionCodeSchema } from '../../shared/domain/permission-catalog.ts';
 
@@ -280,6 +284,22 @@ const verifyInvitationClaimAuthorityRoutine = defineScopedRoutine({
   schema: 'commerce_customer_context',
 });
 
+const B2bApprovalRowSchema = Schema.Struct({ approved: Schema.Boolean });
+
+/** Whether the approval of a B2B registration issued this invitation (#2493). A later resend does not change it. */
+const readInvitationB2bApprovalRoutine = defineScopedRoutine({
+  name: 'read_invitation_b2b_approval',
+  ownerModuleKey,
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'legalEntityId', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+  ],
+  resultSchema: B2bApprovalRowSchema,
+  routineKey: 'counterparty-invitation-proof.read-b2b-approval',
+  schema: 'commerce_customer_context',
+});
+
 const bytesToHex = (bytes: Uint8Array): string =>
   Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 
@@ -310,6 +330,16 @@ const permissionScope = (storefrontResourceId: string | null): CounterpartyPermi
     : { kind: 'storefront', storefrontKey: storefrontResourceId };
 
 const instant = (value: Date | string): string => (Schema.is(Schema.String)(value) ? value : value.toISOString());
+
+/** Asked only for an inviter without access management: the approval itself is then the invitation's authority. */
+export const invitationIssuedByB2bApproval = (
+  transaction: InvitationClaimScopedRoutineInvoker,
+  invitationId: string,
+): Effect.Effect<boolean, CounterpartyAccessUnavailable> =>
+  transaction.invoke(readInvitationB2bApprovalRoutine, [invitationId]).pipe(
+    Effect.mapError(routineFailure),
+    Effect.map(([row]) => row?.approved === true),
+  );
 
 type ReleaseRow = typeof ReleaseRowSchema.Type;
 type ProofReleaseRow =
@@ -381,15 +411,17 @@ const counterpartyRef = (tenantId: string, resourceId: string): CounterpartyRef 
 const proofReference = (value: string) =>
   Schema.decodeEffect(InvitationClaimProofReferenceSchema)(value).pipe(Effect.mapError(unavailable));
 
-const requireInviterAuthority = (
-  ownerScope: Pick<ClaimAuthorityOwnerScope, 'currentOwnerAccess'>,
+/** Who still stands behind an invitation: an inviter who manages the company's access, or the B2B approval. */
+export const requireInviterAuthority = (
+  ownerScope: Pick<ClaimAuthorityOwnerScope, 'currentOwnerAccess' | 'transaction'>,
   input: {
     readonly counterpartyRef: CounterpartyRef;
+    readonly invitationId: string;
     readonly inviter: PrincipalRef;
     readonly legalEntityId: string;
     readonly scope: CounterpartyPermissionScope;
   },
-): Effect.Effect<void, CounterpartyAccessDomainError> => {
+): Effect.Effect<InviterAuthorityPermission, CounterpartyAccessDomainError> => {
   if (ownerScope.currentOwnerAccess === undefined) {
     // Invitation authority is owner-governed (O67-Q1). Missing current-owner state must fail
     // closed: the owner's grant ledger is the only authority there is.
@@ -404,19 +436,25 @@ const requireInviterAuthority = (
       scope: input.scope,
     })
     .pipe(
-      Effect.flatMap((decision): Effect.Effect<void, CounterpartyAccessDomainError> => {
+      Effect.flatMap((decision): Effect.Effect<InviterAuthorityPermission, CounterpartyAccessDomainError> => {
         if (decision === 'DENIED') {
-          return Effect.fail(
-            violation(
-              'inviter_authority_denied',
-              'The invitation grantor no longer has current administrative authority',
+          return invitationIssuedByB2bApproval(ownerScope.transaction, input.invitationId).pipe(
+            Effect.flatMap((approved) =>
+              approved
+                ? Effect.succeed(B2B_REGISTRATION_APPROVAL_CAPABILITY)
+                : Effect.fail(
+                    violation(
+                      'inviter_authority_denied',
+                      'The invitation grantor no longer has current administrative authority',
+                    ),
+                  ),
             ),
           );
         }
         if (decision === 'UNAVAILABLE') {
           return Effect.fail(unavailable());
         }
-        return Effect.void;
+        return Effect.succeed(accessManagementPermission);
       }),
     );
 };
@@ -601,8 +639,9 @@ export const verifyCounterpartyInvitationClaimAuthorityForOwnerScope = Effect.fn
   input: CounterpartyInvitationClaimPreflightInput,
 ): Effect.fn.Return<void, CounterpartyAccessDomainError> {
   const { inviter } = yield* readVerifiedInvitationClaimProof(ownerScope.transaction, input);
-  return yield* requireInviterAuthority(ownerScope, {
+  yield* requireInviterAuthority(ownerScope, {
     counterpartyRef: input.counterpartyRef,
+    invitationId: input.invitationRef.resourceId,
     inviter,
     legalEntityId: input.legalEntityId,
     scope: input.scope,
@@ -702,7 +741,10 @@ const claimAuthorityForOwnerScope = (
     verifyAndConsume: Effect.fn('InvitationClaimAuthorityPersistence.verifyAndConsume')(
       function* verifyAndConsumeInvitationProof(input: ClaimVerificationInput) {
         yield* validateClaimTenant(input);
-        yield* requireInviterAuthority(ownerScope, input);
+        const permission = yield* requireInviterAuthority(ownerScope, {
+          ...input,
+          invitationId: input.invitationRef.resourceId,
+        });
         const attestation = yield* ownerScope.crypto.uuidV4().pipe(Effect.flatMap(proofReference));
         const [row] = yield* ownerScope.transaction
           .invoke(consumeProofRoutine, [
@@ -726,7 +768,7 @@ const claimAuthorityForOwnerScope = (
           inviterAuthority: {
             decision: 'ALLOWED',
             inviter: input.inviter,
-            permission: accessManagementPermission,
+            permission,
             scope: input.scope,
           },
           proofVersion,
