@@ -696,6 +696,8 @@ const categoryContentRow = (id: string, parentId: string | null, published = tru
   parentId,
   0,
   published,
+  `SEO description ${id}`,
+  `SEO title ${id}`,
   id,
 ];
 
@@ -724,6 +726,8 @@ it.live('projects compact category content identically to the full tree and hide
       description: 'Description active',
       heading: 'Heading active',
       longDescription: 'Long active',
+      seoDescription: 'SEO description active',
+      seoTitle: 'SEO title active',
     });
     expect(compact[2]).toMatchObject({ imageAlt: 'Image child', imageSrc: '/images/child.jpg' });
     expect(yield* categoryTree(db, scope, { activeSlug: 'hidden', contentOnly: true, storefront: true })).toEqual([]);
@@ -795,7 +799,7 @@ it.live('reads compact content with the full tree visibility rules across ancest
     ...catalogInput,
     categories: [
       node('root', null),
-      node('active', 'root'),
+      { ...node('active', 'root'), seoDescription: 'Stored description', seoTitle: 'Stored title' },
       node('child', 'active'),
       node('grandchild', 'child'),
       node('hidden', 'root', false),
@@ -812,6 +816,12 @@ it.live('reads compact content with the full tree visibility rules across ancest
         Effect.gen(function* compactStoredBranches() {
           for (const activeId of ['active', 'hidden-active', 'missing']) {
             const full = yield* categoryTree(fixture.db, fixture.scope, { activeId, storefront: true });
+            if (activeId === 'active') {
+              expect(full.find(({ id }) => id === activeId)).toMatchObject({
+                seoDescription: 'Stored description',
+                seoTitle: 'Stored title',
+              });
+            }
             const expected = full.filter(
               ({ id, parentId }) =>
                 activeId === 'active' && (id === 'root' || id === activeId || Option.getOrNull(parentId) === activeId),
