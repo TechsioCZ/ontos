@@ -20,6 +20,20 @@ export const portalAuthAuditEvent = commercePortalAuthAuditSchema.table(
      * insert itself: every row such a session writes names both the customer (`providerSubjectId`) and the staff member.
      */
     actingStaffPrincipalId: uuid('acting_staff_principal_id'),
+    /*
+     * What only a row of a staff member acting as a customer states, a refusal included: for whom, in which shop and
+     * company, from which staff sign-in, why, and the client as the request described it.
+     */
+    customerPrincipalId: uuid('customer_principal_id'),
+    deviceId: text('device_id'),
+    ip: text('ip'),
+    legalEntityId: uuid('legal_entity_id'),
+    reason: text('reason'),
+    refusalCode: text('refusal_code'),
+    staffSessionRef: text('staff_session_ref'),
+    storefrontAppId: text('storefront_app_id'),
+    tenantId: uuid('tenant_id'),
+    userAgent: text('user_agent'),
     /** The Core Action invocation a storefront write's rows follow (its authorization row in Core's audit). */
     actionInvocationId: uuid('action_invocation_id'),
     auditEventId: uuid('audit_event_id').defaultRandom().primaryKey(),

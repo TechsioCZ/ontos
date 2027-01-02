@@ -2,13 +2,17 @@ import { Effect, makeEffectHttpApiClient } from '@modern-js/bff-effect/effect-cl
 import { Context, Option, Redacted } from 'effect';
 import { HttpClient, HttpClientRequest } from 'effect/http';
 
-import { CUSTOMER_WRITE_HEADER, PortalSessionApi } from './portal-session.ts';
+import { CUSTOMER_OPERATION_HEADER, PortalSessionApi } from './portal-session.ts';
 
 interface PortalSessionReadOptions {
   readonly baseUrl: URL;
   readonly requestCorrelation: string;
-  /** The change the caller is about to make for this customer; absent for a read. */
-  readonly write?: string;
+  /** What a staff member's session is asked for besides its cookie: the shop's own proof, the operation, the browser. */
+  readonly staff?: {
+    readonly authorization: Redacted.Redacted;
+    readonly client: Readonly<Record<string, string>>;
+    readonly operation: string;
+  };
 }
 
 /** The destination and proof of one read. They exist only in the fiber of that read, never on the client. */
@@ -24,12 +28,19 @@ const portalSessionClient = makeEffectHttpApiClient(PortalSessionApi, {
       Effect.map(
         Option.match({
           onNone: () => request,
-          onSome: ({ baseUrl, cookie, requestCorrelation, write }) =>
+          onSome: ({ baseUrl, cookie, requestCorrelation, staff }) =>
             request.pipe(
               HttpClientRequest.prependUrl(baseUrl.toString()),
               HttpClientRequest.setHeader('cookie', Redacted.value(cookie)),
               HttpClientRequest.setHeader('x-correlation-id', requestCorrelation),
-              (sent) => (write === undefined ? sent : HttpClientRequest.setHeader(sent, CUSTOMER_WRITE_HEADER, write)),
+              (sent) =>
+                staff === undefined
+                  ? sent
+                  : HttpClientRequest.setHeaders(sent, {
+                      ...staff.client,
+                      authorization: Redacted.value(staff.authorization),
+                      [CUSTOMER_OPERATION_HEADER]: staff.operation,
+                    }),
             ),
         }),
       ),

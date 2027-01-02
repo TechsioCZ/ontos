@@ -27,6 +27,8 @@ const SECURITY_TRIGGERS = [
   'session.auth_staff_sessions_truncated',
 ];
 const SECURITY_TRAIL = `${AUTH_SCHEMA_NAME}.staff_security_events`;
+/** The one answer about a staff sign-in the runtime may read from the trail: whether it still stands. */
+const STAFF_SESSION_STANDING = `${AUTH_SCHEMA_NAME}.staff_session_standing(text,timestamptz)`;
 const SECURITY_ALERTS = `${AUTH_SCHEMA_NAME}.security_alerts`;
 
 const verification = Effect.gen(function* verifyAuthDatabase() {
@@ -61,6 +63,24 @@ const verification = Effect.gen(function* verifyAuthDatabase() {
   if (access?.append_only !== true) {
     return yield* new AuthDatabaseVerificationError({
       reason: 'The runtime role must not read, change or delete staff security events, nor touch security alerts',
+    });
+  }
+
+  const [standing] = yield* database.executor
+    .execute<{ readonly pinned: boolean }>(
+      sql`
+        select bool_and(routine.prosecdef and routine.proconfig = array['search_path=pg_catalog, pg_temp']
+          and has_function_privilege(routine.oid, 'execute')
+          and not has_function_privilege('public', routine.oid, 'execute')) as pinned
+        from pg_catalog.pg_proc as routine
+        where routine.oid = to_regprocedure(${STAFF_SESSION_STANDING})
+      `,
+      'objects',
+    )
+    .pipe(Effect.mapError(typedVerificationFailed));
+  if (standing?.pinned !== true) {
+    return yield* new AuthDatabaseVerificationError({
+      reason: `${STAFF_SESSION_STANDING} must be a pinned SECURITY DEFINER function the runtime role alone may run`,
     });
   }
 

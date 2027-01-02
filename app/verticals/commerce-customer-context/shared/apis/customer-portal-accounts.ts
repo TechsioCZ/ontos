@@ -4,7 +4,10 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { ImpersonatedCustomerPrincipalIdSchema } from '../domain/customer-impersonation.ts';
+import {
+  ActingStorefrontAppIdSchema,
+  ImpersonatedCustomerPrincipalIdSchema,
+} from '../domain/customer-impersonation.ts';
 
 const customerResourceId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300));
 
@@ -29,6 +32,8 @@ export const CustomerPortalAccountsResponseSchema = Schema.Struct({
       usable: Schema.Boolean,
     }),
   ),
+  /** The company's shop a staff member may act in; absent for a company without one. */
+  storefrontAppId: Schema.optionalKey(ActingStorefrontAppIdSchema),
 });
 
 /** The typed operation reference a consumer passes to the Core SDK's `call`. */

@@ -4,8 +4,16 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { getBrand } from "@/brand";
 import { readProducts } from "@/ontos/catalog-server";
-import { OntosError, storefrontAction } from "@/ontos/gateway";
-import { guard, jsonBody, problem, RequestError, requestDictionary } from "@/ontos/http";
+import { portalCookie } from "@/ontos/account";
+import { OntosError, staffShopper, storefrontAction } from "@/ontos/gateway";
+import {
+  guard,
+  jsonBody,
+  problem,
+  RequestError,
+  requestDictionary,
+  requestOrigin,
+} from "@/ontos/http";
 import { inquiryActionPayload, parseInquirySubmission } from "@/ontos/inquiry-model";
 import type { InquiryProduct } from "@/ontos/inquiry-model";
 import { storefrontRuntime } from "@/ontos/runtime";
@@ -49,7 +57,10 @@ export const POST = async (request: Request) => {
       "/inquiries",
       { ...task, inquiry: storefrontInquiry },
       `sf-inquiry-${storefrontInquiry.requestId}-${randomUUID()}`,
-      { operation: lifetime },
+      {
+        operation: lifetime,
+        shopper: staffShopper(portalCookie(request.headers.get("cookie")), requestOrigin(request)),
+      },
     );
     const receipt = Option.getOrUndefined(decodeReceipt(raw));
     if (receipt?.requestId !== inquiry.requestId) {

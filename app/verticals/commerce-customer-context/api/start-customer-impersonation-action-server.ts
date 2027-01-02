@@ -4,9 +4,12 @@
 import { decodeActionEndpointHeaders } from '@app/core-runtime/http/action-runner';
 import { Effect, HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import type { HttpServerRequest } from 'effect/http';
-import { Redacted, Schema } from 'effect';
+import { Option, Redacted, Schema } from 'effect';
 import { commerceCustomerContextApi } from '../shared/api.ts';
 import { startCustomerImpersonationAction } from '../src/actions/start-customer-impersonation.action.ts';
+import { StaffImpersonations } from '../src/portal-auth/impersonation/staff-impersonation-service.ts';
+import { currentStaffClient } from '../src/services/customer-impersonation.service.ts';
+import { verifyOperationPrincipalWithoutRedemption } from './auth/action-principal.ts';
 import { bindActionHttpRunner } from './action-http-runner.ts';
 import {
   startCustomerImpersonationActionProblem,
@@ -18,6 +21,56 @@ const runActionHttp = bindActionHttpRunner({
   authentication: startCustomerImpersonationActionProblem.authentication,
   unavailable: () => startCustomerImpersonationActionProblem.unavailable('operation_context_unavailable'),
 });
+
+type StartPayload = typeof startCustomerImpersonationAction.descriptor.payloadSchema.Type;
+type StartProblem = ReturnType<typeof mapStartCustomerImpersonationActionProblem>;
+
+const isGateRefusal = (problem: StartProblem) =>
+  (problem.status === 403 || problem.status === 503) &&
+  !('code' in problem && problem.code.startsWith('customer_impersonation_'));
+
+/**
+ * A start the gate refused, or could not judge, never reaches the Action's own record of refusals, so the endpoint
+ * writes it. The assertion was verified and is only read again; one that proves nobody leaves the person unnamed.
+ */
+const recordGateRefusal = Effect.fn('StartCustomerImpersonationActionServer.recordRefusal')(function* recordGateRefusal(
+  problem: StartProblem,
+  payload: StartPayload,
+  request: HttpServerRequest.HttpServerRequest,
+) {
+  const principal = yield* verifyOperationPrincipalWithoutRedemption(
+    Redacted.make(request.headers['authorization']),
+  ).pipe(Effect.option, Effect.map(Option.getOrUndefined));
+  yield* (yield* StaffImpersonations).refuse({
+    attempt: {
+      customerPrincipalId: payload.customerPrincipalId,
+      legalEntityId: principal?.legalEntityId,
+      reason: payload.reason,
+      staffPrincipalId: principal?.principalId,
+      staffSessionRef: principal?.authContextRef,
+      storefrontAppId: payload.storefrontAppId,
+      tenantId: principal?.tenantId,
+    },
+    client: yield* currentStaffClient,
+    code: 'code' in problem ? problem.code : problem.title,
+    operation: 'start',
+  });
+});
+
+const withCause = (cause: unknown) =>
+  Object.defineProperty(
+    startCustomerImpersonationActionProblem.unavailable('customer_impersonation_unavailable'),
+    'cause',
+    { configurable: true, enumerable: false, value: cause },
+  );
+
+/** Core has committed the start with its evidence, so its code may open the shop now; until here it opens nothing. */
+const armStarted = (impersonationId: string) =>
+  StaffImpersonations.pipe(
+    Effect.flatMap((store) => store.arm(impersonationId)),
+    Effect.filterOrFail((armed) => armed),
+    Effect.mapError(withCause),
+  );
 
 const execute = Effect.fn('StartCustomerImpersonationActionServer.execute')(function* executeStartCustomerImpersonation(
   payload: typeof startCustomerImpersonationAction.descriptor.payloadSchema.Encoded,
@@ -45,7 +98,14 @@ const execute = Effect.fn('StartCustomerImpersonationActionServer.execute')(func
       'x-correlation-id': correlationId,
     },
     successContract: 'result-or-proposal',
-  });
+  }).pipe(
+    Effect.tap((answer) => ('impersonationId' in answer ? armStarted(answer.impersonationId) : Effect.void)),
+    Effect.tapError((problem) =>
+      isGateRefusal(problem)
+        ? recordGateRefusal(problem, decoded, request).pipe(Effect.mapError(withCause))
+        : Effect.void,
+    ),
+  );
 });
 
 export const startCustomerImpersonationActionApiLive = HttpApiBuilder.group(

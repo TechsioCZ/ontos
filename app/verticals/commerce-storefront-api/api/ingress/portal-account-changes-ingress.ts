@@ -68,8 +68,7 @@ const sendChange = (
 ) =>
   requireShopperOrigin(channel, request).pipe(
     Effect.andThen(channel.change.forwarding),
-    // Named by its path alone: the query of an e-mail link carries the link's credential.
-    Effect.andThen(callRealm(channel, request, { ...call, write: call.path.slice(1).split('?', 1).join('') })),
+    Effect.andThen(callRealm(channel, request, call)),
   );
 
 /** One realm change answered `200` with the realm's body, decoded with the route's public schema. */

@@ -5,8 +5,16 @@ import {
   StorefrontWithdrawalResultSchema,
 } from "@app/merchandise-storefront-contracts/withdrawal";
 import "server-only";
-import { storefrontAction } from "@/ontos/gateway";
-import { guard, jsonBody, problem, RequestError, requestDictionary } from "@/ontos/http";
+import { portalCookie } from "@/ontos/account";
+import { staffShopper, storefrontAction } from "@/ontos/gateway";
+import {
+  guard,
+  jsonBody,
+  problem,
+  RequestError,
+  requestDictionary,
+  requestOrigin,
+} from "@/ontos/http";
 import { storefrontRuntime } from "@/ontos/runtime";
 
 const noStore = { "cache-control": "no-store" };
@@ -29,7 +37,10 @@ export const POST = async (request: Request) => {
       "/withdrawals",
       payload,
       `sf-withdrawal-${payload.requestId}`,
-      { operation: lifetime },
+      {
+        operation: lifetime,
+        shopper: staffShopper(portalCookie(request.headers.get("cookie")), requestOrigin(request)),
+      },
     );
     const result = Option.flatMap(
       Schema.decodeUnknownOption(StorefrontWithdrawalResultSchema)(raw),

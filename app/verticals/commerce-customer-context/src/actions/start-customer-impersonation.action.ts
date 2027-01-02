@@ -25,6 +25,7 @@ const handleStartCustomerImpersonation = Effect.fn('StartCustomerImpersonation.h
   payload: StartCustomerImpersonationPayload,
   context: ActionHandlerContext<typeof domainEvents, StartCustomerImpersonationServices>,
 ) {
+  // The code opens nothing yet: the endpoint arms it after Core committed this evidence (`start-...-action-server.ts`).
   const started = yield* context.services.start(payload, context.actionInvocationId);
   yield* context.recordAuditEvidence({
     customerPrincipalId: payload.customerPrincipalId,

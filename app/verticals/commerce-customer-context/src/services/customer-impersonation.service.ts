@@ -1,7 +1,8 @@
 import { isVerifiedGatewayPrincipalContext } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { loadAssignablePrincipalDirectory } from '@app/core-runtime/auth/assignable-principals';
+import { holdsStaffSignIn, loadAssignablePrincipalDirectory } from '@app/core-runtime/auth/assignable-principals';
 import { readVerifiedGatewayActor } from '@app/core-runtime/auth/system-principal-context-provenance';
+import { CurrentRequestEvidence } from '@app/core-runtime/http/request-evidence';
 import { Config, Effect, Option, Schema } from 'effect';
 
 import {
@@ -12,9 +13,11 @@ import type {
   StartCustomerImpersonationPayload,
   StartCustomerImpersonationResult,
 } from '../../shared/actions/start-customer-impersonation.ts';
+import { staffSignInIdOf } from '../../shared/domain/customer-impersonation.ts';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
 import { customerPortalAccountOf } from '../persistence/customer-portal-accounts-persistence.ts';
 import { StaffImpersonations } from '../portal-auth/impersonation/staff-impersonation-service.ts';
+import type { StaffRequestClient } from '../portal-auth/audit/audit-contracts.ts';
 import { staffImpersonationEnabled } from '../portal-auth/impersonation/staff-impersonation-switch.ts';
 
 const rejected = (code: CustomerImpersonationRejected['code'], reason: string, cause?: unknown) =>
@@ -31,14 +34,25 @@ const unavailable = (cause?: unknown) =>
  */
 export const isStaffBrowserSession = (scope: OperationalScope): boolean =>
   scope.authMethod === 'session' &&
+  staffSignInIdOf(scope.authContextRef) !== undefined &&
   scope.impersonatedByPrincipalId === undefined &&
   scope.delegatedByPrincipalId === undefined &&
   scope.authenticationNamespaceId !== COMMERCE_AUTHENTICATION_NAMESPACE_ID &&
   isVerifiedGatewayPrincipalContext(scope) &&
   readVerifiedGatewayActor(scope) === undefined;
 
-/** The deployment's AKROS shop and the one company it sells for; the app host gives both to every owner process. */
+/** The browser the request came from, as Core's own evidence of it reads the headers; null where nothing is known. */
+export const currentStaffClient = CurrentRequestEvidence.pipe(
+  Effect.map((evidence): StaffRequestClient => ({
+    deviceId: evidence?.deviceId ?? null,
+    ip: evidence?.realIp ?? evidence?.forwardedFor.at(-1) ?? evidence?.peerIp ?? null,
+    userAgent: evidence?.userAgent ?? null,
+  })),
+);
+
+/** The deployment's AKROS shop and the one company it sells for; the app host gives all three to every owner process. */
 const shopConfiguration = Config.all({
+  appId: Config.String('ONTOS_AKROS_STOREFRONT_APP_ID'),
   legalEntityId: Config.String('ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID'),
   origin: Config.schema(Schema.URLFromString, 'ONTOS_STOREFRONT_ORIGIN'),
 });
@@ -46,12 +60,25 @@ const shopConfiguration = Config.all({
 const noShop = (cause?: unknown) =>
   rejected('customer_impersonation_shop_unavailable', 'This company has no shop a customer session opens on', cause);
 
-const shopOriginOf = Effect.fnUntraced(function* shopOriginOf(scope: OperationalScope) {
-  const shop = yield* shopConfiguration.pipe(Effect.mapError(noShop));
-  if (shop.legalEntityId !== scope.legalEntityId) {
-    return yield* noShop();
-  }
-  return shop.origin.origin;
+interface ActingShop {
+  readonly origin: string;
+  readonly storefrontAppId: string;
+}
+
+/** The one shop staff of this company may act in; none for a company the deployment runs no shop for. */
+export const actingShopOf = Effect.fn('CustomerImpersonation.shop')(function* actingShopOf(
+  scope: Pick<OperationalScope, 'legalEntityId'>,
+) {
+  const shop = yield* shopConfiguration;
+  return shop.legalEntityId === scope.legalEntityId
+    ? Option.some<ActingShop>({ origin: shop.origin.origin, storefrontAppId: shop.appId })
+    : Option.none<ActingShop>();
+});
+
+/** The gate asked for the shop the request names, so only the company's own shop, exactly that one, may go on. */
+const shopOriginOf = Effect.fnUntraced(function* shopOriginOf(scope: OperationalScope, storefrontAppId: string) {
+  const shop = yield* actingShopOf(scope).pipe(Effect.mapError(noShop));
+  return Option.isSome(shop) && shop.value.storefrontAppId === storefrontAppId ? shop.value.origin : yield* noShop();
 });
 
 const ineligible = () =>
@@ -72,15 +99,15 @@ export const startCustomerImpersonationServices = Effect.fn('CustomerImpersonati
   scope: OperationalScope,
 ) {
   const impersonations = yield* StaffImpersonations;
-  const start = Effect.fn('CustomerImpersonation.start')(function* start(
+  const begin = Effect.fn('CustomerImpersonation.begin')(function* begin(
     payload: StartCustomerImpersonationPayload,
     actionInvocationId: string,
   ) {
     if (!(yield* staffImpersonationEnabled)) {
       return yield* rejected('customer_impersonation_disabled', 'Acting as a customer is switched off');
     }
-    const { legalEntityId, principalId, tenantId } = scope;
-    if (!isStaffBrowserSession(scope) || legalEntityId === undefined) {
+    const { authContextRef, legalEntityId, principalId, tenantId } = scope;
+    if (!isStaffBrowserSession(scope) || authContextRef === undefined || legalEntityId === undefined) {
       return yield* rejected(
         'customer_impersonation_staff_session_required',
         'Only a signed-in staff member may act as a customer',
@@ -88,14 +115,20 @@ export const startCustomerImpersonationServices = Effect.fn('CustomerImpersonati
     }
     const [shopOrigin, accounts] = yield* Effect.all(
       [
-        shopOriginOf(scope),
+        shopOriginOf(scope, payload.storefrontAppId),
         customerPortalAccountOf(transaction, payload.customerPrincipalId).pipe(Effect.mapError(unavailable)),
       ],
       { concurrency: 1 },
     );
     const [account] = accounts;
-    // A staff account has no customer enrollment, so the owner's rows never name it.
-    if (account === undefined || accounts.length !== 1 || payload.customerPrincipalId === principalId) {
+    // The owner's rows name only enrolled customers of this company; a person with a staff sign-in is never one of them
+    // here, even if they shop as well. Every one of these answers the same.
+    if (
+      account === undefined ||
+      accounts.length !== 1 ||
+      payload.customerPrincipalId === principalId ||
+      (yield* holdsStaffSignIn(transaction, payload.customerPrincipalId).pipe(Effect.mapError(unavailable)))
+    ) {
       return yield* ineligible();
     }
     const directory = yield* loadAssignablePrincipalDirectory(transaction, scope).pipe(Effect.mapError(unavailable));
@@ -110,6 +143,7 @@ export const startCustomerImpersonationServices = Effect.fn('CustomerImpersonati
     const started = yield* impersonations
       .start({
         actionInvocationId,
+        client: yield* currentStaffClient,
         customerPrincipalId: payload.customerPrincipalId,
         handoffDigest: payload.handoffDigest,
         legalEntityId,
@@ -117,6 +151,8 @@ export const startCustomerImpersonationServices = Effect.fn('CustomerImpersonati
         reason: payload.reason,
         staffName: staff.displayName,
         staffPrincipalId: principalId,
+        staffSessionRef: authContextRef,
+        storefrontAppId: payload.storefrontAppId,
         tenantId,
         testOrders: payload.testOrders,
       })
@@ -132,5 +168,30 @@ export const startCustomerImpersonationServices = Effect.fn('CustomerImpersonati
       shopOrigin,
     };
   });
+  /** A refused start is on record by itself, in the realm: the Action's own transaction rolls back with it. */
+  const start = (payload: StartCustomerImpersonationPayload, actionInvocationId: string) =>
+    begin(payload, actionInvocationId).pipe(
+      Effect.tapError((refusal) =>
+        currentStaffClient.pipe(
+          Effect.flatMap((client) =>
+            impersonations.refuse({
+              attempt: {
+                customerPrincipalId: payload.customerPrincipalId,
+                legalEntityId: scope.legalEntityId,
+                reason: payload.reason,
+                staffPrincipalId: scope.principalId,
+                staffSessionRef: scope.authContextRef,
+                storefrontAppId: payload.storefrontAppId,
+                tenantId: scope.tenantId,
+              },
+              client,
+              code: refusal.code,
+              operation: 'start',
+            }),
+          ),
+          Effect.mapError(unavailable),
+        ),
+      ),
+    );
   return { start } satisfies StartCustomerImpersonationServices;
 });

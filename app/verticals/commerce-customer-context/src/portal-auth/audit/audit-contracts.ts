@@ -40,6 +40,8 @@ const CommercePortalAuthAuditEventTypeSchema = Schema.Literals([
   'commerce.portal-auth.staff-impersonation-ended.v1',
   'commerce.portal-auth.staff-impersonation-expired.v1',
   'commerce.portal-auth.staff-impersonation-opened.v1',
+  'commerce.portal-auth.staff-impersonation-read.v1',
+  'commerce.portal-auth.staff-impersonation-refused.v1',
   'commerce.portal-auth.staff-impersonation-started.v1',
   'commerce.portal-auth.staff-impersonation-write.v1',
   'commerce.portal-auth.step-up-expired.v1',
@@ -68,12 +70,31 @@ const CommercePortalAuthAuditOutcomeSchema = Schema.Literals([
   'session_expired',
   'session_limit_reached',
   'session_revoked',
+  'staff_refused',
   'state_conflict',
   'success',
   'unavailable',
   'verification_required',
 ]);
 export type CommercePortalAuthAuditOutcome = Schema.Schema.Type<typeof CommercePortalAuthAuditOutcomeSchema>;
+
+/** The browser behind a staff request as the request described it: evidence, never an identity. */
+export interface StaffRequestClient {
+  readonly deviceId: string | null;
+  readonly ip: string | null;
+  readonly userAgent: string | null;
+}
+
+/** What is known of a refused attempt that opened no session; the rest stays null, and a presented code is never stated. */
+export interface StaffAttempt {
+  readonly customerPrincipalId?: string | undefined;
+  readonly legalEntityId?: string | undefined;
+  readonly reason?: string | undefined;
+  readonly staffPrincipalId?: string | undefined;
+  readonly staffSessionRef?: string | undefined;
+  readonly storefrontAppId?: string | undefined;
+  readonly tenantId?: string | undefined;
+}
 
 /** The in-process event handed to the audit port; `occurredAt` is supplied by the caller's clock. */
 export interface CommercePortalAuthAuditEvent {
@@ -97,6 +118,14 @@ export interface CommercePortalAuthAuditEvent {
   readonly providerSubjectId?: string | undefined;
   /** The published opaque session reference, which is already the caller-visible identifier. */
   readonly sessionRef?: string | undefined;
+  /** Of a staff member acting as a customer: the client, why it was refused, and what a session-less attempt states. */
+  readonly staff?:
+    | {
+        readonly attempt?: StaffAttempt | undefined;
+        readonly client?: StaffRequestClient | undefined;
+        readonly refusalCode?: string | undefined;
+      }
+    | undefined;
   /** HMAC digest of an attempted address under the deployment secret; never the address. */
   readonly subjectDigest?: string | undefined;
 }

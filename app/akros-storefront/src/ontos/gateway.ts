@@ -16,6 +16,7 @@ import { getConfig } from "./config";
 import { timingWindowMs } from "./shopper-requests";
 import { recordQuestion, requestTraceId, upstreamTraceparent } from "./request-trace";
 import { shellFetch } from "./shell-fetch";
+import { holdsStaffSession, staffClientHeaders } from "./staff-client";
 import { InvalidOwnerJsonError } from "./invalid-owner-json-error";
 import { storefrontRuntime } from "./runtime";
 import { catch as catchEffect } from "effect/Effect";
@@ -307,6 +308,12 @@ const noShopper: Shopper = { cookie: null, origin: null };
 export interface ShopperOptions extends OperationOptions {
   readonly shopper?: Shopper;
 }
+/**
+ * The shopper of a change any visitor may send: only a staff member acting as a customer is named, so the change is on
+ * record under both people or refused. Everyone else's stays a visitor's, with no session and no origin.
+ */
+export const staffShopper = (cookie: string, origin: string): Shopper =>
+  holdsStaffSession(cookie) ? { cookie, origin } : noShopper;
 const noBodyStatus = (status: number) => [204, 205, 304].includes(status);
 
 /** The one Channel this shop is registered on. Whether a buyer acts for a company is the session's fact, never its own. */
@@ -323,6 +330,11 @@ const relayHeaders = (token: string, shopper: Shopper) => {
   }
   if (shopper.origin !== null) {
     headers.set("origin", shopper.origin);
+  }
+  if (holdsStaffSession(shopper.cookie)) {
+    for (const [name, value] of Object.entries(staffClientHeaders())) {
+      headers.set(name, value);
+    }
   }
   return headers;
 };
@@ -463,12 +475,16 @@ export interface PortalRouteRequest {
   readonly path: `/${string}`;
 }
 
+const isStaffEntry = Schema.is(Schema.Struct({ staffCode: Schema.String }));
+
 const routeHeaders = (token: string, request: PortalRouteRequest) => {
   const headers = relayHeaders(token, { cookie: request.cookie, origin: request.origin });
   if (request.idempotencyKey !== null) {
     headers.set("idempotency-key", request.idempotencyKey);
   }
-  for (const [name, value] of Object.entries(request.headers ?? {})) {
+  // The sign-in of a staff member has no session yet, and is on record with their browser as well.
+  const entering = isStaffEntry(request.body) ? staffClientHeaders() : {};
+  for (const [name, value] of Object.entries({ ...entering, ...request.headers })) {
     headers.set(name, value);
   }
   return headers;

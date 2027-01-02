@@ -151,16 +151,17 @@
             "ACTIVE": "Probíhá",
             "ENDED": "Ukončeno",
             "EXPIRED": "Vypršelo",
+            "REVOKED": "Odebráno",
             "UNUSED": "Neotevřeno"
           },
           "operations": {
             "order_place": "Objednávka",
-            "order_change-payment": "Změna platby objednávky",
             "order_settle-submission": "Uzavření nedokončené objednávky",
             "cart_save": "Změna košíku",
-            "customer-profile": "Úprava profilu",
-            "customer-consent": "Změna souhlasu",
-            "customer-address-book": "Změna adresáře"
+            "address-book_change": "Změna adresáře",
+            "profile_update": "Úprava profilu",
+            "storefront-inquiries_submit": "Odeslaná poptávka",
+            "storefront-orders_withdraw": "Odstoupení od smlouvy"
           }
         },
         "companyAccess": {

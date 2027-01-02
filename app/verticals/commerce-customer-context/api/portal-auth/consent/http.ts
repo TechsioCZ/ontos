@@ -46,9 +46,12 @@ const consentProblemOf = (error: { readonly _tag: string }) => {
   return isOwnPortalRefusal(error) ? consentForbidden() : consentUnavailable();
 };
 
-const admitted = Effect.fn('CustomerConsent.admit')(function* admit(request: HttpServerRequest.HttpServerRequest) {
+const admitted = Effect.fn('CustomerConsent.admit')(function* admit(
+  request: HttpServerRequest.HttpServerRequest,
+  operation: 'consent.read' | 'consent.update',
+) {
   yield* noStoreHeaders;
-  const current = yield* admitCustomerAccount(request, 'retail.consent.manage').pipe(
+  const current = yield* admitCustomerAccount(request, operation, 'retail.consent.manage').pipe(
     Effect.mapError((problem) => {
       if (problem.status === 401) {
         return consentAuthentication();
@@ -66,7 +69,7 @@ const admitted = Effect.fn('CustomerConsent.admit')(function* admit(request: Htt
 });
 
 const read = Effect.fn('CustomerConsent.read')(function* readConsent(request: HttpServerRequest.HttpServerRequest) {
-  const current = yield* admitted(request);
+  const current = yield* admitted(request, 'consent.read');
   const [session, { correlationId }] = yield* Effect.all(
     [ownSessionOf(current, consentUnavailable), ownPortalTransport()],
     { concurrency: 1 },
@@ -88,7 +91,8 @@ const update = Effect.fn('CustomerConsent.update')(function* updateConsent(
 ) {
   yield* noStoreHeaders;
   yield* requireTrustedOrigin(request.headers, consentForbidden);
-  const current = yield* admitted(request);
+  // A consent is the customer's own word: this operation is never a staff member's.
+  const current = yield* admitted(request, 'consent.update');
   const payload = yield* Schema.encodeEffect(UpdateOwnCustomerConsentPayloadSchema)({
     session: yield* ownSessionOf(current, consentUnavailable),
     update: input,

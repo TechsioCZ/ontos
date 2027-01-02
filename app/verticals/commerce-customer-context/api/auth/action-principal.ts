@@ -55,6 +55,12 @@ const databaseTimeSeconds = enrollmentDatabaseTimeSeconds.pipe(
   ),
 );
 
+/** The same principal read again without spending its assertion: for a record of a request, never to admit one. */
+export const verifyOperationPrincipalWithoutRedemption = (authorization: Redacted.Redacted<string | undefined>) =>
+  principalVerifier
+    .verifyAssertionClaims(authorization, { databaseTimeSeconds })
+    .pipe(Effect.map(({ principal }) => principal));
+
 /*
  * A route that reads an assertion itself is not behind Core's gate, so it states its own `accessActor` here: the
  * Storefront client's own assertion, or the Storefront API edge relaying it (ADR-0035, ADR-0039). Any other calling
@@ -73,17 +79,17 @@ const requireStorefrontRealmCaller = <Failure, Requirements>(
   );
 
 /** Redeems an admitted storefront caller's assertion; any other one is refused before it is spent. */
-export const authenticateStorefrontRealmCaller = makeMicroverticalHttpPrincipalAuthentication(
-  (authorization: Redacted.Redacted<string | undefined>) =>
-    requireStorefrontRealmCaller(principalVerifier.readAssertionClaims(authorization)).pipe(
-      Effect.andThen(verifyOperationPrincipal(authorization)),
-      Effect.filterOrFail(
-        // These routes run no read of Core's before they answer, so nothing would judge the time of an unredeemed assertion.
-        (principal) => readGatewayReadLease(principal) === undefined,
-        () => ActionPrincipalInvalidErrorSchema.make({ reason: 'This assertion does not authenticate this route' }),
-      ),
+export const redeemStorefrontRealmCaller = (authorization: Redacted.Redacted<string | undefined>) =>
+  requireStorefrontRealmCaller(principalVerifier.readAssertionClaims(authorization)).pipe(
+    Effect.andThen(verifyOperationPrincipal(authorization)),
+    Effect.filterOrFail(
+      // These routes run no read of Core's before they answer, so nothing would judge the time of an unredeemed assertion.
+      (principal) => readGatewayReadLease(principal) === undefined,
+      () => ActionPrincipalInvalidErrorSchema.make({ reason: 'This assertion does not authenticate this route' }),
     ),
-);
+  );
+export const authenticateStorefrontRealmCaller =
+  makeMicroverticalHttpPrincipalAuthentication(redeemStorefrontRealmCaller);
 
 /**
  * The same audience-bound verification the governed Action transport performs, deliberately without
@@ -92,7 +98,7 @@ export const authenticateStorefrontRealmCaller = makeMicroverticalHttpPrincipalA
  * redeeming here would mark the assertion used and the Action that follows would refuse its own
  * caller as a replay. The governed Action still redeems exactly as it always did.
  */
-export const verifyStorefrontRealmCallerWithoutRedemption = makeMicroverticalHttpPrincipalAuthentication(
-  (authorization: Redacted.Redacted<string | undefined>) =>
-    requireStorefrontRealmCaller(principalVerifier.verifyAssertionClaims(authorization, { databaseTimeSeconds })),
-);
+export const readStorefrontRealmCaller = (authorization: Redacted.Redacted<string | undefined>) =>
+  requireStorefrontRealmCaller(principalVerifier.verifyAssertionClaims(authorization, { databaseTimeSeconds }));
+export const verifyStorefrontRealmCallerWithoutRedemption =
+  makeMicroverticalHttpPrincipalAuthentication(readStorefrontRealmCaller);

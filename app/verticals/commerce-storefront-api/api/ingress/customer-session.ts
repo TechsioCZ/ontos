@@ -1,4 +1,7 @@
-import { COMMERCE_PORTAL_COOKIE_PREFIX } from '@app/commerce-customer-context-contracts/portal-session';
+import {
+  COMMERCE_PORTAL_COOKIE_PREFIX,
+  presentsStaffSession,
+} from '@app/commerce-customer-context-contracts/portal-session';
 import type { PortalSessionView } from '@app/commerce-customer-context-contracts/portal-session';
 import { readPortalSession } from '@app/commerce-customer-context-contracts/portal-session/client';
 import type { StorefrontProblemCause } from '@app/commerce-storefront-api-contracts';
@@ -73,11 +76,15 @@ const provenSession = (view: PortalSessionView, credential: Redacted.Redacted) =
     Match.orElse(() => refused('CUSTOMER_SESSION_INVALID')),
   );
 
-export const verifyCustomerSession = Effect.fn('CustomerSession.verify')(function* verify(
+export const verifyCustomerSession = Effect.fn('CustomerSession.verify')(function* verify<Failure, Requirements>(
   presented: Redacted.Redacted,
   requestCorrelation: string,
-  /** The change this request makes for the customer, which the realm records for a staff member acting as them. */
-  write?: string,
+  /** What a staff member's session is asked for besides: the proof of this shop, taken only for such a session. */
+  staff: {
+    readonly client: Readonly<Record<string, string>>;
+    readonly operation: string;
+    readonly shopProof: Effect.Effect<Redacted.Redacted, Failure, Requirements>;
+  },
 ) {
   const credential = yield* presented.pipe(
     portalCredential,
@@ -87,10 +94,14 @@ export const verifyCustomerSession = Effect.fn('CustomerSession.verify')(functio
   const baseUrl = yield* portalBaseUrl.pipe(
     Effect.catchTag('ConfigError', () => refused('STOREFRONT_CONFIGURATION_UNAVAILABLE')),
   );
-  const view = yield* readPortalSession(
-    credential,
-    write === undefined ? { baseUrl, requestCorrelation } : { baseUrl, requestCorrelation, write },
-  ).pipe(Effect.catch((error) => refused(refusalOf(error))));
+  const options = credential.pipe(Redacted.value, presentsStaffSession)
+    ? {
+        baseUrl,
+        requestCorrelation,
+        staff: { authorization: yield* staff.shopProof, client: staff.client, operation: staff.operation },
+      }
+    : { baseUrl, requestCorrelation };
+  const view = yield* readPortalSession(credential, options).pipe(Effect.catch((error) => refused(refusalOf(error))));
   return yield* provenSession(view, credential);
 });
 

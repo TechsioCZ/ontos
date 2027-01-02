@@ -30,7 +30,9 @@ import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-
 import { newHandoffCode, shopEntryUrl } from './customer-impersonation-code.ts';
 
 const key = 'party-registry.pages.customers.impersonation';
-type Account = Effect.Success<ReturnType<typeof executeCustomerPortalAccounts>>['accounts'][number];
+type PortalAccounts = Effect.Success<ReturnType<typeof executeCustomerPortalAccounts>>;
+type Account = PortalAccounts['accounts'][number];
+type StorefrontAppId = NonNullable<PortalAccounts['storefrontAppId']>;
 
 const correlation = Effect.all([Random.nextInt, Random.nextInt], { concurrency: 1 }).pipe(
   Effect.map(([first, second]) => `party-registry:impersonation:${first}:${second}`),
@@ -48,7 +50,10 @@ const startForm = FormReact.make(
   },
 );
 
-const start = Effect.fn('CustomerImpersonation.start')(function* start(draft: typeof startForm.schema.Encoded) {
+const start = Effect.fn('CustomerImpersonation.start')(function* start(
+  draft: typeof startForm.schema.Encoded,
+  storefrontAppId: StorefrontAppId,
+) {
   const { code, handoffDigest } = yield* newHandoffCode();
   const id = yield* correlation;
   const started = yield* executeStartCustomerImpersonation(
@@ -56,6 +61,7 @@ const start = Effect.fn('CustomerImpersonation.start')(function* start(draft: ty
       customerPrincipalId: ImpersonatedCustomerPrincipalIdSchema.make(draft.account),
       handoffDigest: StaffImpersonationHandoffDigestSchema.make(handoffDigest),
       reason: draft.reason.trim(),
+      storefrontAppId,
       testOrders: draft.testOrders,
     },
     id,
@@ -85,9 +91,11 @@ const failureKey = (error: Effect.Error<ReturnType<typeof start>>) =>
 const StartDialog = ({
   accounts,
   onClose,
+  storefrontAppId,
 }: {
   readonly accounts: readonly Account[];
   readonly onClose: () => void;
+  readonly storefrontAppId: StorefrontAppId;
 }) => {
   const { t } = useModernI18n();
   const [busy, setBusy] = useState(false);
@@ -108,7 +116,7 @@ const StartDialog = ({
     setBusy(true);
     setNotice('');
     browserRuntime.runFork(
-      start(values.value).pipe(
+      start(values.value, storefrontAppId).pipe(
         Effect.match({
           onFailure: (error) => {
             tab.close();
@@ -190,7 +198,10 @@ export const CustomerImpersonation = ({
   readonly partyId: string;
 }) => {
   const { t } = useModernI18n();
-  const [accounts, setAccounts] = useState<readonly Account[] | null>(null);
+  const [offer, setOffer] = useState<{
+    readonly accounts: readonly Account[];
+    readonly storefrontAppId: StorefrontAppId;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const open = () => {
@@ -212,14 +223,18 @@ export const CustomerImpersonation = ({
             setBusy(false);
             setNotice(isRefused(error) ? 'forbidden' : 'unavailable');
           },
-          onSuccess: ({ accounts: known }) => {
+          onSuccess: ({ accounts: known, storefrontAppId }) => {
             const usable = known.filter((account) => account.usable);
             setBusy(false);
             if (usable.length === 0) {
               setNotice(known.length === 0 ? 'noAccount' : 'noUsableAccount');
               return;
             }
-            setAccounts(usable);
+            if (storefrontAppId === undefined) {
+              setNotice('customer_impersonation_shop_unavailable');
+              return;
+            }
+            setOffer({ accounts: usable, storefrontAppId });
           },
         }),
       ),
@@ -241,7 +256,7 @@ export const CustomerImpersonation = ({
         </Button>
       </div>
       {notice !== '' && <StatusText status="error">{t(`${key}.${notice}`)}</StatusText>}
-      {accounts !== null && <StartDialog accounts={accounts} onClose={() => setAccounts(null)} />}
+      {offer !== null && <StartDialog {...offer} onClose={() => setOffer(null)} />}
     </section>
   );
 };
