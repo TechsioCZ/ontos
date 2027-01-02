@@ -42,6 +42,7 @@ import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 import { SignJWT, decodeJwt, exportJWK, generateKeyPair, jwtVerify } from 'jose';
 
+import { commercePortalExternalIdentityDeployment } from '../../../../scripts/demo/commerce-portal-deployment.mts';
 import { AuthDatabase } from '../../api/auth/db/client.ts';
 import { authDatabaseSchema, authRelations } from '../../api/auth/db/schema.ts';
 import { makeExternalIdentityProviderDeployment } from '../../api/auth/external-identity-provider-deployment.ts';
@@ -140,6 +141,7 @@ const workloadGrant = (
   workloadPrincipalId,
 });
 type Grant =
+  | ReturnType<typeof commercePortalExternalIdentityDeployment>['grants'][number]
   | (ReturnType<typeof workloadGrant> & { readonly sourceAudience?: string })
   | (Omit<ReturnType<typeof workloadGrant>, 'operation' | 'targetAudience'> & { readonly operation: 'read' });
 
@@ -225,6 +227,8 @@ interface CustomerCase {
   readonly originator?: boolean;
   /** Principal claims to replace; `null` removes the claim. */
   readonly principal?: Readonly<Record<string, string | null>>;
+  /** The audience the deployment's grants are addressed to; every one of them must name it. */
+  readonly providerEndpointAudience?: string;
   readonly recoveryDeclared?: boolean;
   readonly recoveryVersion?: string;
   /** The assertion presented as registered-workload evidence instead of a live request. */
@@ -630,17 +634,18 @@ const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customer
       : Response.json(ownerAnswer(input, body));
   };
   const grants = input.grants ?? operatorGrants;
+  const providerEndpointAudience = input.providerEndpointAudience ?? customerContext;
   const rawDeployment = {
     attesterPrincipalId,
     authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
     grants,
-    providerEndpointAudience: customerContext,
+    providerEndpointAudience,
   };
   const withoutAuthority = Layer.succeed(
     ExternalIdentityHttpConfigurationService,
     yield* Schema.decodeUnknownEffect(ExternalIdentityHttpConfigurationSchema)({
       grants,
-      providerEndpointAudience: customerContext,
+      providerEndpointAudience,
     }),
   );
   const moduleStates = modules.map(([, moduleId]) =>
@@ -971,6 +976,49 @@ it.effect('stays dormant until an operator grants the destination in the custome
     );
     const outcome = yield* customerCase({ grants: [storefrontGrant] });
     expect(outcome.subjectReads).toStrictEqual([]);
+  }),
+);
+
+/*
+ * The grants the STABLE and DEV release writes, not a test's own: signed-in customers could not read their own Consent
+ * there, because the deployment named no relay for Privacy.
+ */
+it.effect('relays Privacy, and no other pair, with the deployment a release writes for AKROS', () =>
+  Effect.gen(function* releasedDeployment() {
+    const portal = {
+      apiKeyName: 'commerce-identity-provider',
+      channelPrincipalIds: [storefrontPrincipalId],
+      displayName: 'commerce-identity-provider',
+      legalEntityId: company,
+      principalId: attesterPrincipalId,
+      tenantId,
+    };
+    const { grants, providerEndpointAudience } = commercePortalExternalIdentityDeployment([
+      { ...portal, consentRelayPrincipalId: verifierPrincipalId },
+    ]);
+    const withoutRelay = commercePortalExternalIdentityDeployment([portal]);
+    const released = { grants, providerEndpointAudience };
+    expect(failureCode(yield* customerCase({ ...released, audience: customerContext, caller: 'privacy' }))).toBe(
+      'issued',
+    );
+    yield* expectRefusals(
+      {
+        'a tenant whose release names no relay': {
+          audience: customerContext,
+          caller: 'privacy',
+          grants: withoutRelay.grants,
+          providerEndpointAudience,
+        },
+        'Customer Context to Party Registry': {
+          ...released,
+          audience: 'party-registry',
+          caller: customerContext,
+        },
+        'Pricing to Customer Context': { ...released, audience: customerContext, caller: 'pricing' },
+      },
+      'forbidden',
+      { commerceAsked: false },
+    );
   }),
 );
 
