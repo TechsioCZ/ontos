@@ -211,6 +211,7 @@ interface OrderConfirmationLine {
   readonly name: string;
   readonly net: string;
   readonly quantity: string;
+  readonly quantityLabel: string;
   readonly unitGross: string;
 }
 
@@ -254,12 +255,21 @@ const lineNetAmount = (
   return orderLineNetMinor(line);
 };
 
-const lineQuantity = (line: AkrosOrderInput['lines'][number], numberLocale: string): string => {
-  if (line.cut !== undefined) {
-    return `${line.cut.pieceCount.toLocaleString(numberLocale)} × ${line.cut.cutLengthMm.toLocaleString(numberLocale)} mm`;
+const lineQuantity = (line: AkrosOrderInput['lines'][number], copy: OrderEmailCopy): string => {
+  const { availabilityAtOrder, cut, unit } = line;
+  const suffix = unit === undefined || unit === '' ? '' : ` ${unit}`;
+  const quantity = (amount: number) =>
+    `${amount.toLocaleString(copy.numberLocale, { maximumFractionDigits: 6 })}${suffix}`;
+  const pieces =
+    cut === undefined
+      ? undefined
+      : `${cut.pieceCount.toLocaleString(copy.numberLocale)} × ${cut.cutLengthMm.toLocaleString(copy.numberLocale)} mm`;
+  if (availabilityAtOrder === undefined) {
+    return pieces ?? quantity(line.quantity);
   }
-  const suffix = line.unit === undefined || line.unit === '' ? '' : ` ${line.unit}`;
-  return `${line.quantity.toLocaleString(numberLocale)}${suffix}`;
+  const { backordered, inStock } = availabilityAtOrder;
+  const split = copy.availabilityAtOrder(quantity(inStock + backordered), quantity(inStock), quantity(backordered));
+  return pieces === undefined ? split : `${pieces} · ${split}`;
 };
 
 const lineUnitGross = (
@@ -293,7 +303,8 @@ const confirmationLines = (
       gross: money(gross),
       name: hasVariant ? `${line.productName} – ${line.variantName}` : line.productName,
       net: money(net),
-      quantity: lineQuantity(line, copy.numberLocale),
+      quantity: lineQuantity(line, copy),
+      quantityLabel: line.availabilityAtOrder === undefined ? copy.quantity : copy.quantityAtOrder,
       unitGross: lineUnitGross(order, line, money),
     };
   });
@@ -358,6 +369,7 @@ const confirmationCharges = (
   const fromMinor = pendingToptransFromMinor(order);
   return {
     advanceNote: advancePaymentNote(order, copy),
+    deliveryPreference: order.shipTogether === undefined ? undefined : copy.deliveryPreference(order.shipTogether),
     fromMinor,
     paymentCost: paymentChargeCost(order, copy, fromMinor, money),
     shippingCost: shippingChargeCost(order, copy, shippingName, fromMinor, money),
@@ -425,6 +437,7 @@ const orderInfoTextRows = (
   if (shippingName !== undefined && charges.shippingCost !== undefined) {
     rows.push(`${copy.shipping} – ${shippingName}: ${charges.shippingCost}`);
   }
+  rows.push(...detailLine(copy.deliveryInstruction, charges.deliveryPreference));
   if (charges.advanceNote !== undefined) {
     rows.push(charges.advanceNote);
   }
@@ -437,7 +450,7 @@ const itemsTextOf = (lines: readonly OrderConfirmationLine[], copy: OrderEmailCo
       [
         `${copy.productCode}: ${line.code}`,
         `${copy.productName}: ${line.name}`,
-        `${copy.quantity}: ${line.quantity}`,
+        `${line.quantityLabel}: ${line.quantity}`,
         `${copy.unitPrice}: ${line.unitGross}`,
         `${copy.lineNet}: ${line.net}`,
         `${copy.lineGross}: ${line.gross}`,
@@ -548,6 +561,7 @@ const orderInfoHtmlOf = (
   const rows = detailRows([
     [copy.payment, escapedValue(charges.paymentCost)],
     [copy.shipping, shippingValue],
+    [copy.deliveryInstruction, escapedValue(charges.deliveryPreference)],
   ]);
   return charges.advanceNote === undefined
     ? rows
@@ -560,7 +574,7 @@ const itemsHtmlOf = (lines: readonly OrderConfirmationLine[], copy: OrderEmailCo
       detailRows([
         [copy.productName, `<strong>${escapeHtml(line.name)}</strong>`],
         [copy.productCode, escapeHtml(line.code)],
-        [copy.quantity, escapeHtml(line.quantity)],
+        [line.quantityLabel, escapeHtml(line.quantity)],
         [copy.unitPrice, escapeHtml(line.unitGross)],
         [copy.lineNet, escapeHtml(line.net)],
         [copy.lineGross, escapeHtml(line.gross)],

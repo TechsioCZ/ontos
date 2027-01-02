@@ -11,6 +11,7 @@ export type OrderEmailLanguage = typeof OrderEmailLanguageSchema.Type;
 
 export interface OrderEmailCopy {
   readonly address: string;
+  readonly availabilityAtOrder: (total: string, inStock: string, backordered: string) => string;
   readonly billing: string;
   readonly carrierStatus: string;
   readonly company: string;
@@ -19,6 +20,8 @@ export interface OrderEmailCopy {
   readonly customer: string;
   readonly delivery: string;
   readonly deliveryAddress: string;
+  readonly deliveryInstruction: string;
+  readonly deliveryPreference: (together: boolean) => string;
   readonly demoNote: string;
   readonly dic: string;
   /** The e-mail sent once per ERP document of the order when its PDF arrives. */
@@ -65,6 +68,7 @@ export interface OrderEmailCopy {
   readonly productCode: string;
   readonly productName: string;
   readonly quantity: string;
+  readonly quantityAtOrder: string;
   readonly reason: string;
   readonly received: string;
   readonly regards: string;
@@ -86,6 +90,8 @@ export interface OrderEmailCopy {
 
 const cs: OrderEmailCopy = {
   address: 'Adresa',
+  availabilityAtOrder: (total, inStock, backordered) =>
+    `${total} celkem · ${inStock} skladem · ${backordered} na objednání`,
   billing: 'Nakupující – fakturační adresa',
   carrierStatus: 'Předáno dopravci',
   company: 'Společnost',
@@ -94,6 +100,8 @@ const cs: OrderEmailCopy = {
   customer: 'Nakupující',
   delivery: 'Nakupující – doručovací adresa',
   deliveryAddress: 'Doručovací adresa',
+  deliveryInstruction: 'Pokyn k dodání',
+  deliveryPreference: (together) => (together ? 'Odeslat objednávku najednou' : 'Částečné dodání povoleno'),
   demoNote:
     'Ukázkové prostředí OntOS (DEMO): zboží se nevychystává, nepředává dopravci ani nedoručuje a nic se neplatí.',
   dic: 'DIČ',
@@ -159,6 +167,7 @@ const cs: OrderEmailCopy = {
   productCode: 'Kód produktu',
   productName: 'Název',
   quantity: 'Množství',
+  quantityAtOrder: 'Množství při objednání',
   reason: 'Důvod:',
   received: 'Přijali jsme vaši objednávku',
   regards: 'S pozdravem',
@@ -203,6 +212,8 @@ const cs: OrderEmailCopy = {
 
 const sk: OrderEmailCopy = {
   address: 'Adresa',
+  availabilityAtOrder: (total, inStock, backordered) =>
+    `${total} celkom · ${inStock} skladom · ${backordered} na objednávku`,
   billing: 'Nakupujúci – fakturačná adresa',
   carrierStatus: 'Odovzdané dopravcovi',
   company: 'Spoločnosť',
@@ -211,6 +222,8 @@ const sk: OrderEmailCopy = {
   customer: 'Nakupujúci',
   delivery: 'Nakupujúci – dodacia adresa',
   deliveryAddress: 'Doručovacia adresa',
+  deliveryInstruction: 'Pokyn k dodaniu',
+  deliveryPreference: (together) => (together ? 'Odoslať objednávku naraz' : 'Čiastočné dodanie povolené'),
   demoNote:
     'Ukážkové prostredie OntOS (DEMO): tovar sa nevychystáva, neodovzdáva dopravcovi ani nedoručuje a nič sa neplatí.',
   dic: 'DIČ',
@@ -276,6 +289,7 @@ const sk: OrderEmailCopy = {
   productCode: 'Kód produktu',
   productName: 'Názov',
   quantity: 'Množstvo',
+  quantityAtOrder: 'Množstvo pri objednaní',
   reason: 'Dôvod:',
   received: 'Prijali sme vašu objednávku',
   regards: 'S pozdravom',
@@ -320,6 +334,8 @@ const sk: OrderEmailCopy = {
 
 const en: OrderEmailCopy = {
   address: 'Address',
+  availabilityAtOrder: (total, inStock, backordered) =>
+    `${total} total · ${inStock} in stock · ${backordered} on backorder`,
   billing: 'Customer – billing address',
   carrierStatus: 'Handed to the carrier',
   company: 'Company',
@@ -328,6 +344,8 @@ const en: OrderEmailCopy = {
   customer: 'Customer',
   delivery: 'Customer – delivery address',
   deliveryAddress: 'Delivery address',
+  deliveryInstruction: 'Delivery instructions',
+  deliveryPreference: (together) => (together ? 'Ship the entire order together' : 'Partial delivery allowed'),
   demoNote:
     'OntOS demo environment (DEMO): no goods are picked, handed to a carrier or delivered, and nothing is charged.',
   dic: 'VAT ID',
@@ -395,6 +413,7 @@ const en: OrderEmailCopy = {
   productCode: 'Product code',
   productName: 'Name',
   quantity: 'Quantity',
+  quantityAtOrder: 'Quantity at checkout',
   reason: 'Reason:',
   received: 'We have received your order',
   regards: 'Kind regards',
