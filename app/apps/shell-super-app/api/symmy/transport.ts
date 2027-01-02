@@ -17,6 +17,7 @@ import {
   SYMMY_SMALL_CUSTOMERS_REQUEST,
   symmyAdmissionUnitKey,
   symmyAdmissionUnits,
+  symmyCustomerOpenEffectsLimit,
   symmyCustomerPlanItems,
   symmyPriceListRowPlanItems,
   symmyProductPlanItems,
@@ -1355,11 +1356,14 @@ const savedLargerCut = Effect.fn('SymmyIngress.savedLargerCut')(function* savedL
   return larger.length === savedParts.value ? Option.some(larger) : Option.none();
 });
 
-/** The key of a customers request large enough to wait for earlier ones; none for a small one or another route. */
-const bulkCustomersKey = (request: FixtureSubmit) =>
-  'customers' in request && request.customers.length > SYMMY_SMALL_CUSTOMERS_REQUEST
+/** The key of a customers request large enough to wait for earlier ones; none for a small one, another route or without pacing. */
+const bulkCustomersKey = Effect.fn('SymmyIngress.bulkCustomersKey')(function* bulkCustomersKey(request: FixtureSubmit) {
+  return 'customers' in request &&
+    request.customers.length > SYMMY_SMALL_CUSTOMERS_REQUEST &&
+    Option.isSome(yield* symmyCustomerOpenEffectsLimit)
     ? request.idempotencyKey
     : undefined;
+});
 
 /**
  * Admits a durable request, or goes on with it in the larger cut when its key is saved in that one. The owner is asked
@@ -1376,7 +1380,7 @@ const handleSubmit = handle(
     products: Option.Option<EncodedProducts>,
   ) {
     const units = yield* submitUnits(input.request, body);
-    const saved = yield* savedUnits(input.admission, units, products, bulkCustomersKey(input.request));
+    const saved = yield* savedUnits(input.admission, units, products, yield* bulkCustomersKey(input.request));
     if (Option.isSome(saved.retryAfterSeconds)) {
       yield* retryAfter(saved.retryAfterSeconds.value);
       return yield* Effect.fail(symmyCustomersWaitProblem);

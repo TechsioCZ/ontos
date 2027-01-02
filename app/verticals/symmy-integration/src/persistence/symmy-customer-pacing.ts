@@ -1,33 +1,34 @@
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { and, count, eq, sql } from 'drizzle-orm';
-import { Clock, Config, Context, Duration, Effect, Option } from 'effect';
+import { Clock, Context, Duration, Effect, Option, Semaphore } from 'effect';
 
+import { symmyCustomerOpenEffectsLimit } from '../../shared/domain/symmy-admission-units.ts';
 import { symmyImportJobs, symmyJobEffects } from '../db/schema.ts';
 
 /**
- * How many customer-import effects of a Tenant may be open before a new bulk customers request waits; 0 turns pacing
- * off. Measured on stage on 2027-01-02: about 4,500 effects settle in an hour, so 6,000 is some 80 minutes of work.
- * Requests are taken again at three quarters of it, which still leaves the workers an hour of work, far more than the
- * half minute after which the partner repeats a refused request.
+ * Refusing ends at three quarters of the limit. Measured on stage on 2027-01-02, about 4,500 effects settle in an hour,
+ * so with a limit of 6,000 the workers still have an hour of work when requests are taken again.
  */
-const openEffectsLimit = Config.Int('ONTOS_SYMMY_CUSTOMER_OPEN_EFFECTS_LIMIT').pipe(
-  Config.withDefault(6000),
-  Effect.orElseSucceed(() => 6000),
-);
 const resumeAt = (limit: number) => Math.floor((limit * 3) / 4);
 
 /** How long one count serves every request of this process. */
 const COUNT_LIFETIME = Duration.seconds(30);
+/** How long one count may take. Requests without an earlier decision wait for it. */
+const COUNT_TIMEOUT = Duration.seconds(2);
 /** When a refused request is worth repeating: the next count is made by then. */
 const RETRY_AFTER_SECONDS = 60;
 
 interface CustomerPace {
-  readonly countedAt: number;
-  readonly openEffects: number;
+  readonly decidedAt: number;
   readonly refusing: boolean;
 }
-/** The pace of each Tenant as this process last counted it. A test states its own map. */
-export const SymmyCustomerPaces = Context.Reference<Map<string, CustomerPace>>(
+interface TenantPace {
+  /** Held by the one request that counts, so decisions are made one after another and the newest one stays. */
+  readonly counting: Semaphore.Semaphore;
+  last: Option.Option<CustomerPace>;
+}
+/** The pace of each Tenant as this process last decided it. A test states its own map. */
+export const SymmyCustomerPaces = Context.Reference<Map<string, TenantPace>>(
   '@app/symmy-integration/persistence/symmy-customer-pacing/SymmyCustomerPaces',
   { defaultValue: () => new Map() },
 );
@@ -57,34 +58,66 @@ const countOpenEffects = Effect.fn('SymmyCustomerPacing.countOpenEffects')(funct
   return row?.effects ?? 0;
 });
 
+const isCurrent = ({ decidedAt }: CustomerPace, now: number) => now - decidedAt < Duration.toMillis(COUNT_LIFETIME);
+
+/**
+ * Counts and decides, unless the request before this one just did. A count that fails or takes too long admits for its
+ * lifetime: pacing only protects the workers, and a broken count must not stop an import. The request that counted
+ * still fails as unavailable, because PostgreSQL has aborted its transaction; it saved nothing and its repeat is admitted.
+ */
+const decidePace = Effect.fn('SymmyCustomerPacing.decide')(function* decidePace(
+  transaction: Pick<ScopedTransactionExecutor, 'select'>,
+  tenantId: string,
+  tenant: TenantPace,
+  limit: number,
+) {
+  const decidedAt = yield* Clock.currentTimeMillis;
+  if (Option.isSome(tenant.last) && isCurrent(tenant.last.value, decidedAt)) {
+    return tenant.last.value;
+  }
+  const openEffects = yield* countOpenEffects(transaction, tenantId).pipe(
+    Effect.timeout(COUNT_TIMEOUT),
+    Effect.tapError((cause) => {
+      tenant.last = Option.some({ decidedAt, refusing: false });
+      return Effect.logWarning({ boundary: 'symmy-customer-pacing', cause, refusal: 'count_unavailable', tenantId });
+    }),
+  );
+  const wasRefusing = Option.exists(tenant.last, ({ refusing }) => refusing);
+  const pace: CustomerPace = { decidedAt, refusing: openEffects > (wasRefusing ? resumeAt(limit) : limit) };
+  tenant.last = Option.some(pace);
+  yield* Effect.logInfo({
+    boundary: 'symmy-customer-pacing',
+    limit,
+    openEffects,
+    refusing: pace.refusing,
+    resumeAt: resumeAt(limit),
+    tenantId,
+  });
+  return pace;
+});
+
 /**
  * After how many seconds a new bulk customers request is to be sent again; none when it may be admitted now. Refusing
  * starts above the limit and ends at three quarters of it, so it does not flap at the limit.
+ *
+ * One request of a Tenant counts at a time. Beside it the others use the last decision, however old, and wait for the
+ * count only when there is none yet.
  */
 export const paceSymmyCustomers = Effect.fn('SymmyCustomerPacing.pace')(function* paceSymmyCustomers(
   transaction: Pick<ScopedTransactionExecutor, 'select'>,
   { tenantId }: Pick<OperationalScope, 'tenantId'>,
 ) {
-  const limit = yield* openEffectsLimit;
-  if (limit <= 0) {
+  const limit = yield* symmyCustomerOpenEffectsLimit;
+  if (Option.isNone(limit)) {
     return Option.none<number>();
   }
   const paces = yield* SymmyCustomerPaces;
-  const now = yield* Clock.currentTimeMillis;
-  let pace = paces.get(tenantId);
-  if (pace === undefined || now - pace.countedAt >= Duration.toMillis(COUNT_LIFETIME)) {
-    const openEffects = yield* countOpenEffects(transaction, tenantId);
-    const refusing = openEffects > (pace?.refusing === true ? resumeAt(limit) : limit);
-    pace = { countedAt: now, openEffects, refusing };
-    paces.set(tenantId, pace);
-    yield* Effect.logInfo({
-      boundary: 'symmy-customer-pacing',
-      limit,
-      openEffects,
-      refusing,
-      resumeAt: resumeAt(limit),
-      tenantId,
-    });
-  }
+  const tenant = paces.get(tenantId) ?? { counting: Semaphore.makeUnsafe(1), last: Option.none() };
+  paces.set(tenantId, tenant);
+  const decide = decidePace(transaction, tenantId, tenant, limit.value);
+  const { last } = tenant;
+  const pace = Option.isNone(last)
+    ? yield* tenant.counting.withPermit(decide)
+    : Option.getOrElse(yield* tenant.counting.withPermitsIfAvailable(1)(decide), () => last.value);
   return pace.refusing ? Option.some(RETRY_AFTER_SECONDS) : Option.none<number>();
 });

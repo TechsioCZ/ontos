@@ -1,4 +1,4 @@
-import { Option, Schema } from 'effect';
+import { Config, Effect, Option, Schema } from 'effect';
 import type { Array as EffectArray } from 'effect';
 
 import { symmyCustomerPlanSize } from './symmy-customer-batch.ts';
@@ -22,6 +22,16 @@ export const SYMMY_PRODUCT_UNIT_ITEMS = 1024;
 
 /** A customers request of at most this many customers is never held back by the open work of a bulk import. */
 export const SYMMY_SMALL_CUSTOMERS_REQUEST = 3;
+
+/**
+ * How many customer effects of a Tenant may be open before a new bulk customers request waits. Pacing is off unless an
+ * operator states a positive number: nobody has confirmed yet that Symmy repeats a refused request for as long as the
+ * open work needs. The Shell then asks nothing of the owner, and the owner counts nothing.
+ */
+export const symmyCustomerOpenEffectsLimit = Config.Int('ONTOS_SYMMY_CUSTOMER_OPEN_EFFECTS_LIMIT').pipe(
+  Effect.orElseSucceed(() => 0),
+  Effect.map((limit) => (limit > 0 ? Option.some(limit) : Option.none<number>())),
+);
 
 type SymmyAdmissionUnitCut = <Row>(
   rows: EffectArray.NonEmptyReadonlyArray<Row>,

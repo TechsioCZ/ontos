@@ -28,6 +28,7 @@ import {
   Array as EffectArray,
   Cause,
   Clock,
+  ConfigProvider,
   Deferred,
   Effect,
   Fiber,
@@ -387,6 +388,7 @@ const start = ({
   dispatch,
   enableBatch = false,
   observe,
+  openEffectsLimit,
   ownerFetch = globalThis.fetch,
 }: {
   readonly acquireOwnerAssertion?: NonNullable<SymmyIngressAdmission['acquireOwnerAssertion']>;
@@ -396,6 +398,7 @@ const start = ({
   readonly dispatch?: typeof SymmyIngress.Service.dispatch;
   readonly enableBatch?: boolean;
   readonly observe?: (request: SymmyIngressRequest) => void;
+  readonly openEffectsLimit?: string | undefined;
   readonly ownerFetch?: typeof fetch;
 } = {}) => {
   const authAttempts: string[] = [];
@@ -464,6 +467,12 @@ const start = ({
         SymmyIngressDefectLive,
         logger,
         clock === undefined ? Layer.empty : Layer.succeed(Clock.Clock, clock),
+        openEffectsLimit === undefined
+          ? Layer.empty
+          : Layer.succeed(
+              ConfigProvider.ConfigProvider,
+              ConfigProvider.fromUnknown({ ONTOS_SYMMY_CUSTOMER_OPEN_EFFECTS_LIMIT: openEffectsLimit }),
+            ),
         Layer.succeed(FetchHttpClient.Fetch, ownerFetch),
         SecureRandom.layerWebCrypto,
       ),
@@ -1022,6 +1031,7 @@ const unitServer = Effect.fn('SymmyIngressTest.unitServer')(function* unitServer
   acquireRouteAssertion?: NonNullable<SymmyIngressAdmission['acquireRouteAssertion']>,
   record: () => Effect.Effect<unknown, UnitProblem> = () => Effect.void,
   clock?: Clock.Clock,
+  openEffectsLimit?: string,
 ) {
   const dispatched: SymmyIngressRequest[] = [];
   const flight = { active: 0, peak: 0 };
@@ -1068,6 +1078,7 @@ const unitServer = Effect.fn('SymmyIngressTest.unitServer')(function* unitServer
     observe: (request: SymmyIngressRequest) => {
       dispatched.push(request);
     },
+    openEffectsLimit,
   };
   const server = yield* Effect.acquireRelease(
     Effect.sync(() => start(acquireRouteAssertion === undefined ? options : { ...options, acquireRouteAssertion })),
@@ -1945,15 +1956,16 @@ const people = (count: number) => ({
   })),
 });
 
-it.effect('holds back only a new bulk customers request while the owner asks it to wait', () =>
-  Effect.gen(function* pacesCustomers() {
-    const asked: (typeof SymmyRouteContextRequestSchema.Encoded)[] = [];
-    let waiting = true;
-    const { dispatched, post } = yield* unitServer(undefined, (input) =>
+/** A Shell whose owner asks every bulk key to wait until it is told otherwise. */
+const pacedServer = Effect.fn('SymmyIngressTest.pacedServer')(function* pacedServerFixture(openEffectsLimit?: string) {
+  const asked: (typeof SymmyRouteContextRequestSchema.Encoded)[] = [];
+  const owner = { waiting: true };
+  const server = yield* unitServer(
+    undefined,
+    (input) =>
       Effect.suspend(() => {
         asked.push(input);
-        // As the owner answers: a wait to a bulk key alone.
-        const wait = waiting && input.bulkRequestKey !== undefined ? { retryAfterSeconds: 60 } : {};
+        const wait = owner.waiting && input.bulkRequestKey !== undefined ? { retryAfterSeconds: 60 } : {};
         return Schema.decodeUnknownEffect(SymmyRouteContextResponseSchema)({ ...internalRoute, ...wait }).pipe(
           Effect.orDie,
           Effect.map((route) => ({
@@ -1964,7 +1976,32 @@ it.effect('holds back only a new bulk customers request while the owner asks it 
           })),
         );
       }),
-    );
+    undefined,
+    undefined,
+    openEffectsLimit,
+  );
+  return { ...server, asked, owner };
+});
+
+it.effect('asks nothing about pacing and admits every bulk customers request while no limit is stated', () =>
+  Effect.gen(function* admitsWithoutPacing() {
+    for (const limit of [undefined, '0']) {
+      const { asked, dispatched, post } = yield* pacedServer(limit);
+      const { path } = SYMMY_ROUTES.customersBatch;
+      expect((yield* post(path, people(4))).status).toBe(202);
+      // One unit goes straight to its admission, as before pacing existed.
+      expect(asked.filter(({ routeKey }) => routeKey === 'customersBatch')).toEqual([]);
+      dispatched.length = 0;
+      expect((yield* post(path, people(40))).status).toBe(202);
+      expect(admittedUnits(dispatched)).toEqual(expectedUnits(3));
+      expect(asked.every(({ bulkRequestKey }) => bulkRequestKey === undefined)).toBe(true);
+    }
+  }),
+);
+
+it.effect('holds back only a new bulk customers request while the owner asks it to wait', () =>
+  Effect.gen(function* pacesCustomers() {
+    const { asked, dispatched, owner, post } = yield* pacedServer('6000');
     const { path } = SYMMY_ROUTES.customersBatch;
     // One unit and several: both wait, and no unit reaches the owner's admission.
     for (const count of [4, 40]) {
@@ -1993,7 +2030,7 @@ it.effect('holds back only a new bulk customers request while the owner asks it 
     expect(asked.every(({ bulkRequestKey }) => bulkRequestKey === undefined)).toBe(true);
 
     dispatched.length = 0;
-    waiting = false;
+    owner.waiting = false;
     const admitted = yield* post(path, people(40));
     expect(admitted.status).toBe(202);
     expect(admitted.headers.get('retry-after')).toBeNull();

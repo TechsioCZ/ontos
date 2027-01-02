@@ -139,12 +139,12 @@ const makeFixture = Effect.fn('CustomerPacingFixture.make')(function* makeFixtur
   };
 });
 
-const paced = <A, E, R>(limit: string, effect: Effect.Effect<A, E, R>) =>
+const paced = <A, E, R>(limit: string | undefined, effect: Effect.Effect<A, E, R>) =>
   effect.pipe(
     Effect.provideService(SymmyCustomerPaces, new Map()),
     Effect.provideService(
       ConfigProvider.ConfigProvider,
-      ConfigProvider.fromUnknown({ ONTOS_SYMMY_CUSTOMER_OPEN_EFFECTS_LIMIT: limit }),
+      ConfigProvider.fromUnknown(limit === undefined ? {} : { ONTOS_SYMMY_CUSTOMER_OPEN_EFFECTS_LIMIT: limit }),
     ),
     Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
     withStandInDatabaseClock,
@@ -199,7 +199,7 @@ it.layer(NodeServices.layer)((suite) => {
     ),
   );
 
-  suite.effect('counts work left open for days, and never refuses when it is turned off', () =>
+  suite.effect('counts work left open for days, and never refuses unless a limit is stated', () =>
     Effect.gen(function* oldAndOff() {
       const { admin, admit, tenantId, wait } = yield* makeFixture();
       yield* admit('first');
@@ -209,6 +209,7 @@ it.layer(NodeServices.layer)((suite) => {
         .where(eq(symmyImportJobs.tenantId, tenantId));
       expect(yield* paced('1', wait('new'))).toBe(60);
       expect(yield* paced('0', wait('new'))).toBeUndefined();
+      expect(yield* paced(undefined, wait('new'))).toBeUndefined();
     }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
   );
 });

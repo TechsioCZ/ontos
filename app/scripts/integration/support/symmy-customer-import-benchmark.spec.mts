@@ -405,8 +405,6 @@ export const runSymmyCustomerImportBenchmark = Effect.fn('SymmyCustomerImport.be
     ONTOS_GATEWAY_ISSUER: shell.issuer,
     ONTOS_GATEWAY_PUBLIC_JWKS: shell.publicJwks,
     ONTOS_SHELL_GATEWAY_BASE_URL: `${shell.baseUrl}/shell-super-app-api`,
-    // The benchmark measures the import itself, so none of its batches is held back.
-    ONTOS_SYMMY_CUSTOMER_OPEN_EFFECTS_LIMIT: '0',
     PARTY_REGISTRY_DATABASE_URL: partyUrl.href,
     PARTY_REGISTRY_WORKER_DATABASE_URL: partyWorkerUrl.href,
     // The owners run as on the stage deployments (DEV and STABLE): Privacy loads the source-sync policy only there.
