@@ -111,7 +111,9 @@ export const loadingStore = (job: EncodedJob) =>
   symmyJobExecutionStore({
     invoke: (routine) =>
       Effect.suspend(() =>
-        Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([{ job, state: 'FOUND', waits: false }]),
+        Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(
+          routine.routineKey === 'symmy-job.next-in-turn' ? [] : [{ job, state: 'FOUND', waits: false }],
+        ),
       ).pipe(Effect.orDie),
   });
 

@@ -1,5 +1,6 @@
 import {
   makeOutboxWorkerTenantScope,
+  OutboxWake,
   OutboxWorkerDeferred,
   OutboxWorkerTenantScope,
 } from '@app/core-runtime/outbox/worker';
@@ -197,6 +198,7 @@ const makeRequest = (verdicts: readonly (readonly Verdict[])[]) => {
       stored.version += 1;
       return [{ applied: true }];
     },
+    'symmy-job.next-in-turn': () => [],
     'symmy-job.read-effect-states': (jobId: string) => [
       {
         effects: (parts.get(partOf(jobId))?.effects ?? []).map(({ effect, outcome, state, version }) => ({
@@ -301,6 +303,7 @@ const makeRequest = (verdicts: readonly (readonly Verdict[])[]) => {
         Layer.build(SymmyJobNotificationStoreLive).pipe(Effect.map(Context.get(SymmyJobNotificationStore))),
       ),
       Effect.provideService(OutboxWorkerTenantScope, tenantScope),
+      Effect.provideService(OutboxWake, { advance: () => Effect.die('No job is called before its time') }),
       Effect.provideService(SymmyJobNotification, makeSymmyJobNotificationService([policy])),
       Effect.provideService(SymmyJobExecutionPersistence, {
         refreshStaffFor: () => Effect.void,
@@ -409,7 +412,11 @@ it.layer(NodeCrypto.layer)('the callback of a request cut into jobs', (suite) =>
         // A part delivered once more finds the callback ended and reads no part of the request.
         request.statements.length = 0;
         yield* request.deliver(1);
-        expect(request.statements).toEqual(['symmy-job.read-execution', 'symmy-job.read-request']);
+        expect(request.statements).toEqual([
+          'symmy-job.read-execution',
+          'symmy-job.read-request',
+          'symmy-job.next-in-turn',
+        ]);
         expect(request.callbacks()).toHaveLength(1);
       }
     }),

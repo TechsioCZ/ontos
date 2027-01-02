@@ -16,7 +16,9 @@ SET LOCAL statement_timeout TO DEFAULT;--> statement-breakpoint
 -- stopped as denied before its owner was called (state blocked: its route or principal lost the authority) holds nobody,
 -- and neither does one whose delivery an operator released. One that keeps failing holds the newer ones for six hours
 -- from its first failed attempt, or for a day when it was not tried again since: a long queue may reach the second
--- attempt late. Waiting for an older job is no failure.
+-- attempt late. Waiting for an older job is no failure. A customer job whose worker is gone, with a step still marked as
+-- attempted under a lease that ended, holds nobody either: it may be far back in the queue, and when it comes back
+-- symmy_superseded_customers ends what a newer job has written since. Other jobs have no such rule, so they still hold.
 CREATE FUNCTION symmy_integration.symmy_job_waits_for_older(p_tenant uuid, p_job uuid)
 RETURNS TABLE(waits boolean) LANGUAGE plpgsql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, symmy_integration, pg_temp SET row_security = on AS $$
@@ -93,6 +95,30 @@ BEGIN
           AND (d.status = 'released' OR failed.since < clock_timestamp()
             - CASE WHEN failed.times > 1 THEN interval '6 hours' ELSE interval '24 hours' END)
       )
+      AND NOT (
+        EXISTS (
+          SELECT 1 FROM symmy_integration.import_jobs abandoned
+          JOIN symmy_integration.job_effects e ON e.tenant_id = abandoned.tenant_id AND e.job_id = abandoned.job_id
+          WHERE abandoned.tenant_id = p_tenant AND abandoned.job_id = u.job_id AND abandoned.route_key = 'customersBatch'
+            AND e.state = 'attempting' AND e.lease_until <= clock_timestamp()
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM symmy_integration.job_effects e
+          WHERE e.tenant_id = p_tenant AND e.job_id = u.job_id AND e.state = 'attempting' AND e.lease_until > clock_timestamp()
+        )
+        -- A single owner call may outlast the lease of its step while the worker still renews the job itself.
+        AND NOT EXISTS (
+          SELECT 1 FROM core.domain_events admitted
+          JOIN core.outbox_messages m ON m.tenant_id = admitted.tenant_id AND m.domain_event_id = admitted.domain_event_id
+            AND m.topic = 'integration.symmy.job-admitted.v1'
+          JOIN core.outbox_deliveries d ON d.outbox_message_id = m.outbox_message_id
+            AND d.worker_key = 'integration.symmy.execute-symmy-job'
+          WHERE admitted.tenant_id = p_tenant AND admitted.subject_module_key = 'integration.symmy'
+            AND admitted.subject_resource_type = 'integration.symmy.import-job'
+            AND admitted.subject_resource_id = u.job_id::text
+            AND d.status = 'processing' AND d.claim_expires_at > clock_timestamp()
+        )
+      )
   );
 END;
 $$;
@@ -133,3 +159,49 @@ $$;
 REVOKE ALL ON FUNCTION symmy_integration.symmy_superseded_customers(uuid, uuid, uuid[]) FROM PUBLIC;
 --> statement-breakpoint
 GRANT EXECUTE ON FUNCTION symmy_integration.symmy_superseded_customers(uuid, uuid, uuid[]) TO ontos_runtime;
+--> statement-breakpoint
+-- The due job that runs next before its time, and the due time that puts it in front of the Tenant's other due jobs.
+-- A job that a release interrupted comes first, whatever it imports: it is nearly finished, and the release gave it a new
+-- due time behind everything that waited. Then the longest due job of the class whose turn it is: bulk customer jobs
+-- (p_customer_routes) or all others. No row means the order of due times already is the right one. Only a due job is
+-- named, so a back-off and a scheduled wake keep their time.
+CREATE FUNCTION symmy_integration.symmy_next_job_in_turn(p_tenant uuid, p_customer_routes text[], p_customers boolean)
+RETURNS TABLE(job_id uuid, due_at timestamptz) LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, symmy_integration, pg_temp SET row_security = on AS $$
+BEGIN
+  IF p_tenant IS DISTINCT FROM nullif(current_setting('ontos.tenant_id', true), '')::uuid THEN
+    RAISE EXCEPTION 'tenant scope mismatch' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+  WITH due AS MATERIALIZED (
+    SELECT d.outbox_delivery_id, d.available_at, m.payload_json ->> 'jobId' AS job
+    FROM core.outbox_deliveries d
+    JOIN core.outbox_messages m ON m.outbox_message_id = d.outbox_message_id
+    WHERE d.worker_key = 'integration.symmy.execute-symmy-job' AND d.status = 'pending'
+      AND d.available_at <= clock_timestamp()
+      AND m.tenant_id = p_tenant AND m.topic = 'integration.symmy.job-admitted.v1'
+  ), candidates AS (
+    SELECT j.job_id, due.available_at, due.outbox_delivery_id,
+      (j.route_key = ANY(p_customer_routes)) = p_customers AS in_turn,
+      -- What a release writes on the attempt it cut off (scripts/application-composition-authority-publication.mts).
+      coalesce(last_attempt.error_message IN ('Symmy import interrupted by demo release; queued for successor',
+        'Worker interrupted by planned stop; claim refunded'), false) AS interrupted
+    FROM due
+    JOIN symmy_integration.import_jobs j ON j.tenant_id = p_tenant AND j.job_id = due.job::uuid
+    LEFT JOIN LATERAL (
+      SELECT a.error_message FROM core.outbox_attempts a WHERE a.outbox_delivery_id = due.outbox_delivery_id
+      ORDER BY a.started_at DESC LIMIT 1
+    ) last_attempt ON true
+  ), chosen AS (
+    SELECT c.job_id, c.available_at FROM candidates c WHERE c.interrupted OR c.in_turn
+    ORDER BY c.interrupted DESC, c.available_at, c.outbox_delivery_id LIMIT 1
+  )
+  SELECT c.job_id, front.due_at - interval '1 millisecond' FROM chosen c
+  CROSS JOIN (SELECT min(due.available_at) AS due_at FROM due) front
+  WHERE c.available_at > front.due_at;
+END;
+$$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION symmy_integration.symmy_next_job_in_turn(uuid, text[], boolean) FROM PUBLIC;
+--> statement-breakpoint
+GRANT EXECUTE ON FUNCTION symmy_integration.symmy_next_job_in_turn(uuid, text[], boolean) TO ontos_runtime;

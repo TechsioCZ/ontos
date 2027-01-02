@@ -4,7 +4,7 @@ import { SymmyEffectOutcomeSchema, SymmyPartRefusalSchema, symmyRefusedItems } f
 import type { SymmyItemOutcome } from '@app/shared-contracts/symmy';
 import { Array as EffectArray, Effect, Option, Schema } from 'effect';
 
-import { SymmyJobIdSchema } from '../../shared/domain/symmy-job-identities.ts';
+import { SymmyJobIdSchema, symmyCustomerIntakeRoutes } from '../../shared/domain/symmy-job-identities.ts';
 import { SymmyJobLifecyclePolicyRefSchema } from '../../shared/domain/symmy-job-notification.ts';
 import {
   SymmyEffectClaimSchema,
@@ -147,6 +147,17 @@ const waitsForOlder = defineScopedRoutine({
   ],
   resultSchema: Schema.Struct({ waits: Schema.Boolean }),
   routineKey: 'symmy-job.waits-for-older',
+});
+const nextJobInTurn = defineScopedRoutine({
+  ...routineBase,
+  name: 'symmy_next_job_in_turn',
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'input', type: 'text[]' },
+    { source: 'input', type: 'boolean' },
+  ],
+  resultSchema: Schema.Struct({ due_at: Schema.Date, job_id: SymmyJobIdSchema }),
+  routineKey: 'symmy-job.next-in-turn',
 });
 const supersededCustomers = defineScopedRoutine({
   ...routineBase,
@@ -586,6 +597,10 @@ interface SymmyJobExecutionStore {
     version: number,
     availability?: 'unavailable' | 'indeterminate',
   ) => Effect.Effect<boolean, SymmyJobExecutionStoreError>;
+  /** The due job to run next before its time, with the due time that puts it first, or none when the order is right. */
+  readonly nextJobInTurn: (
+    customersTurn: boolean,
+  ) => Effect.Effect<Option.Option<{ readonly dueAt: Date; readonly jobId: string }>, SymmyJobExecutionStoreError>;
   readonly pinCall: (
     jobId: string,
     claimToken: string,
@@ -753,6 +768,12 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
       ])
       .pipe(Effect.mapError(unavailable));
     return row?.applied ?? false;
+  }),
+  nextJobInTurn: Effect.fn('SymmyJobExecution.nextJobInTurn')(function* nextInTurn(customersTurn: boolean) {
+    const [row] = yield* transaction
+      .invoke(nextJobInTurn, [symmyCustomerIntakeRoutes, customersTurn])
+      .pipe(Effect.mapError(unavailable));
+    return row === undefined ? Option.none() : Option.some({ dueAt: row.due_at, jobId: row.job_id });
   }),
   pinCall: Effect.fn('SymmyJobExecution.pinCall')(function* pinOwnerCall(
     jobId: string,

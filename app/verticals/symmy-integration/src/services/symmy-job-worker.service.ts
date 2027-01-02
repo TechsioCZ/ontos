@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { isTrustedSystemPrincipalContext, isVerifiedOutboxWorkerHandlerContext } from '@app/core-runtime';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
-import { OutboxWorkerDeferred, OutboxWorkerTenantScope } from '@app/core-runtime/outbox/worker';
+import { OutboxWake, OutboxWorkerDeferred, OutboxWorkerTenantScope } from '@app/core-runtime/outbox/worker';
 import type { OutboxWorkerTenantScopeView } from '@app/core-runtime/outbox/worker';
 import { SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
 import {
@@ -61,7 +61,7 @@ import type { SymmyJobWorkerError } from './symmy-job-worker-error.ts';
 import { SymmyWorkerIdentity, symmyJobRetryPolicy, symmyJobWorkerKey } from './symmy-worker-identity.service.ts';
 import { observeProductCompletion } from './symmy-product-completion.ts';
 import { SymmyJobNotification } from './symmy-job-notification.service.ts';
-import { SymmyJobIdSchema } from '../../shared/domain/symmy-job-identities.ts';
+import { isSymmyCustomerIntakeRoute, SymmyJobIdSchema } from '../../shared/domain/symmy-job-identities.ts';
 import {
   countSymmyItemOutcomes,
   noSymmyItemsCounted,
@@ -107,6 +107,12 @@ const boundary = 'symmy-job-worker';
 const membershipOrderWaitMs = 120_000;
 /** How long a job rests while an older one that names the same source record is not finished. */
 const olderJobWaitMs = 60_000;
+/**
+ * How many product, price and other jobs run in a row before a due customer job gets its turn. They go first because a
+ * customer import queues thousands of jobs, and a price must not wait for all of them; one turn in five keeps the
+ * customers moving under any stream of them.
+ */
+const OTHER_JOBS_IN_A_ROW = 4;
 /** The owner calls of one dependency wave have no order between them; a small bounded pool overlaps them. */
 const READY_EFFECT_CONCURRENCY = 4;
 /**
@@ -153,6 +159,7 @@ type WorkerRequirements =
   | SymmyWorkerIdentity
   | SymmyEffectAdapters
   | SymmyJobExecutionPersistence
+  | OutboxWake
   | OutboxWorkerTenantScope
   | SymmyJobNotification
   | SymmyJobNotificationStore
@@ -2424,6 +2431,7 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
   payload: { readonly jobId: string },
   context: OutboxWorkerHandlerContext,
   catalogHeadTurns: Semaphore.Semaphore,
+  otherJobsInARow: Ref.Ref<number>,
 ) {
   if (!validDelivery(context)) {
     return yield* symmyJobWorkerInvalid();
@@ -2455,6 +2463,8 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
     // The deferral spends none of the delivery's retries, so a job outlasts whatever holds the older one.
     return yield* new OutboxWorkerDeferred({ wakeAtMs: (yield* Clock.currentTimeMillis) + olderJobWaitMs });
   }
+  // A job that only waited took no turn.
+  yield* Ref.update(otherJobsInARow, (count) => (isSymmyCustomerIntakeRoute(initial.current.routeKey) ? 0 : count + 1));
   const links = dependencyLinksOf(initial.current);
   const runDelivery = Effect.gen(function* runDeliveryEffects() {
     const progress = yield* Ref.make<ExecutionWave>({
@@ -2514,6 +2524,43 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
   );
 });
 
+/**
+ * Puts the job whose turn it is in front of the queue, which Core works off by due time. Core has one due time and no
+ * classes, so this moves the due time of one delivery of this worker and of nobody else's.
+ */
+const moveNextJob = Effect.fn('SymmyJobWorker.moveNextJob')(function* moveNext(
+  context: OutboxWorkerHandlerContext,
+  customersTurn: boolean,
+) {
+  const persistence = yield* SymmyJobExecutionPersistence;
+  const wake = yield* OutboxWake;
+  const first = yield* inScope(context, (scope) =>
+    persistence.storeFor(scope.routineInvoker, scope.tenantId).nextJobInTurn(customersTurn),
+  );
+  if (Option.isSome(first)) {
+    yield* wake.advance({
+      consumerModuleKey: owner,
+      payloadEquals: { jobId: first.value.jobId },
+      producerModuleKey: owner,
+      tenantId: context.tenantId,
+      topic,
+      wakeAt: first.value.dueAt,
+      workerKey: symmyJobWorkerKey,
+    });
+  }
+});
+/** Runs at the end of every delivery, on a queue that holds all that came meanwhile. A failure leaves the due times. */
+const callNextJob = Effect.fn('SymmyJobWorker.callNextJob')(function* callNext(
+  context: OutboxWorkerHandlerContext,
+  otherJobsInARow: Ref.Ref<number>,
+) {
+  const customersTurn = (yield* Ref.get(otherJobsInARow)) >= OTHER_JOBS_IN_A_ROW;
+  const moved = yield* Effect.result(moveNextJob(context, customersTurn));
+  if (Result.isFailure(moved)) {
+    yield* Effect.logWarning({ boundary, failure: moved.failure._tag, refusal: 'next_job_not_called' });
+  }
+});
+
 const WorkerDefectDiagnosticSchema = Schema.Struct({
   name: Schema.String.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9]{0,79}$/u)),
   stack: Schema.optionalKey(Schema.String),
@@ -2557,15 +2604,22 @@ const traceWorkerDefect = Effect.fn('SymmyJobWorker.traceDefect')(function* trac
 });
 
 /** One worker runs one job at a time. Its lane keeps the catalogue-head creates of a wave apart. */
-export const makeSymmyJobWorker = Effect.map(Semaphore.make(1), (catalogHeadTurns): SymmyJobWorkerService => ({
-  execute: (payload, context) =>
-    executeJob(payload, context, catalogHeadTurns).pipe(
-      Effect.tapDefect((defect) =>
-        Result.match(Schema.decodeUnknownResult(WorkerDefectDiagnosticSchema)(defect), {
-          onFailure: () => traceWorkerDefect({ name: 'unclassified' }),
-          onSuccess: traceWorkerDefect,
-        }),
+export const makeSymmyJobWorker = Effect.gen(function* makeWorker() {
+  const catalogHeadTurns = yield* Semaphore.make(1);
+  const otherJobsInARow = yield* Ref.make(0);
+  const service: SymmyJobWorkerService = {
+    execute: (payload, context) =>
+      executeJob(payload, context, catalogHeadTurns, otherJobsInARow).pipe(
+        Effect.tapDefect((defect) =>
+          Result.match(Schema.decodeUnknownResult(WorkerDefectDiagnosticSchema)(defect), {
+            onFailure: () => traceWorkerDefect({ name: 'unclassified' }),
+            onSuccess: traceWorkerDefect,
+          }),
+        ),
+        Effect.tapError(() => callNextJob(context, otherJobsInARow)),
+        Effect.tap(() => callNextJob(context, otherJobsInARow)),
       ),
-    ),
-}));
+  };
+  return service;
+});
 export const SymmyJobWorkerLive = Layer.effect(SymmyJobWorker, makeSymmyJobWorker);

@@ -3,17 +3,20 @@ import type { OperationalScope, OutboxWorkerHandlerContext, ScopedTransactionExe
 import { trustResolvedSystemPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
 import {
+  OutboxWake,
+  OutboxWakeLive,
   OutboxWorkerDeferred,
   OutboxWorkerTenantScope,
   OutboxWorkerTenantScopeError,
 } from '@app/core-runtime/outbox/worker';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
+import { CoreDatabase, testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { eq, sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Effect, Layer, Redacted, Result, Schema } from 'effect';
+import { Context, Effect, Layer, Option, Redacted, Result, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
@@ -35,6 +38,8 @@ import {
 import type { SymmyEffectAdapter } from '../../src/services/symmy-job-worker.service.ts';
 import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
+/** What a release writes on the attempt of a job it cut off. */
+const interrupted = 'Symmy import interrupted by demo release; queued for successor';
 /** What Core writes on the attempt of a job that only waited. */
 const deferred = 'Outbox Worker deferred until its durable due time';
 const failed = 'The Outbox Worker handler returned a declared failure';
@@ -102,6 +107,13 @@ const openDatabase = (connectionString: string) =>
 const makeFixture = Effect.fn('OlderJobFirstFixture.make')(function* makeFixture(customers?: typeof customerPlan) {
   const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
   const admin = yield* openDatabase(connections.admin.connectionString);
+  const core = yield* PgClient.makeClient({ url: Redacted.make(connections.admin.connectionString) }).pipe(
+    Effect.flatMap((client) => testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, client))),
+  );
+  const wake = Context.get(
+    yield* Layer.build(OutboxWakeLive).pipe(Effect.provideService(CoreDatabase, { executor: core })),
+    OutboxWake,
+  );
   const runtime = yield* openDatabase(connections.runtime.connectionString);
   const tenantId = crypto.randomUUID();
   const principalId = crypto.randomUUID();
@@ -177,8 +189,16 @@ const makeFixture = Effect.fn('OlderJobFirstFixture.make')(function* makeFixture
           Effect.map(({ jobId }) => jobId),
         ),
       ),
-    /** The delivery of a job with its attempts, each so many hours old. Only the rows the guard reads are written. */
-    delivered: (jobId: string, status: string, attempts: readonly (readonly [hoursAgo: number, error: string])[]) =>
+    /**
+     * The delivery of a job with its attempts, each so many hours old, due so many minutes ago. Only the rows the guard
+     * and the queue read are written.
+     */
+    delivered: (
+      jobId: string,
+      status: string,
+      attempts: readonly (readonly [hoursAgo: number, error: string])[],
+      dueMinutesAgo = 0,
+    ) =>
       admin.transaction((transaction) =>
         Effect.gen(function* delivered() {
           const [eventId, messageId, deliveryId] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
@@ -188,13 +208,13 @@ const makeFixture = Effect.fn('OlderJobFirstFixture.make')(function* makeFixture
             values (${eventId}::uuid, ${tenantId}::uuid, ${crypto.randomUUID()}::uuid, 'integration.symmy',
               'integration.symmy.job-admitted.v1', 'integration.symmy', 'integration.symmy.import-job', ${jobId})`);
           yield* transaction.execute(sql`insert into core.outbox_messages (outbox_message_id, tenant_id, domain_event_id,
-              producer_module_key, topic, matched_at)
+              producer_module_key, topic, matched_at, payload_json)
             values (${messageId}::uuid, ${tenantId}::uuid, ${eventId}::uuid, 'integration.symmy',
-              'integration.symmy.job-admitted.v1', now())`);
+              'integration.symmy.job-admitted.v1', now(), jsonb_build_object('jobId', ${jobId}::text))`);
           yield* transaction.execute(sql`insert into core.outbox_deliveries (outbox_delivery_id, outbox_message_id,
-              worker_key, consumer_module_key, status)
+              worker_key, consumer_module_key, status, available_at)
             values (${deliveryId}::uuid, ${messageId}::uuid, 'integration.symmy.execute-symmy-job',
-              'integration.symmy', ${status})`);
+              'integration.symmy', ${status}, now() - ${dueMinutesAgo}::int * interval '1 minute')`);
           for (const [hoursAgo, error] of attempts) {
             yield* transaction.execute(sql`insert into core.outbox_attempts (outbox_delivery_id, started_at, finished_at,
                 error_message)
@@ -203,8 +223,23 @@ const makeFixture = Effect.fn('OlderJobFirstFixture.make')(function* makeFixture
           }
         }),
       ),
+    /** The job Core hands out next: the earliest due one. */
+    nextJob: () =>
+      admin
+        .execute<{ readonly job: string }>(
+          sql`select m.payload_json ->> 'jobId' as job from core.outbox_deliveries d
+            join core.outbox_messages m on m.outbox_message_id = d.outbox_message_id
+            where m.tenant_id = ${tenantId}::uuid and d.status = 'pending' and d.available_at <= now()
+            order by d.available_at limit 1`,
+          'objects',
+        )
+        .pipe(Effect.map(([row]) => Option.fromUndefinedOr(row?.job))),
     principalId,
     run,
+    setDelivery: (jobId: string, status: string) =>
+      admin.execute(sql`update core.outbox_deliveries d set status = ${status} from core.outbox_messages m
+        where m.outbox_message_id = d.outbox_message_id and m.tenant_id = ${tenantId}::uuid
+          and m.payload_json ->> 'jobId' = ${jobId}`),
     settle: (jobId: string, recordId: string) =>
       admin
         .update(symmyJobEffects)
@@ -218,9 +253,21 @@ const makeFixture = Effect.fn('OlderJobFirstFixture.make')(function* makeFixture
         ),
     tenantId,
     waits: (jobId: string) => run((executor) => symmyJobExecutionStore(executor).waitsForOlder(jobId)),
+    wake,
   };
 });
 type Fixture = Effect.Success<ReturnType<typeof makeFixture>>;
+
+/** What each step of a job ended as, by its key. */
+const statusesOf = ({ admin }: Fixture, jobId: string) =>
+  admin
+    .select({
+      key: sql<string>`${symmyJobEffects.effect} ->> 'effectKey'`,
+      status: sql<string>`${symmyJobEffects.outcome} ->> 'status'`,
+    })
+    .from(symmyJobEffects)
+    .where(eq(symmyJobEffects.jobId, jobId))
+    .pipe(Effect.map((steps) => Object.fromEntries(steps.map(({ key, status }) => [key, status]))));
 
 const unused = () => Effect.die('Not part of this test');
 const accepted = (
@@ -238,7 +285,7 @@ const scopeFailed = () =>
 
 /** The genuine worker over the real ledger, its owner a register that keeps the last value of each customer. */
 const makeDelivery = Effect.fn('OlderJobFirstFixture.delivery')(function* makeDelivery(
-  { principalId, run, tenantId }: Fixture,
+  { principalId, run, tenantId, wake }: Fixture,
   owners?: (jobId: string) => readonly SymmyEffectAdapter[],
 ) {
   const register = new Map<string, string>();
@@ -274,6 +321,7 @@ const makeDelivery = Effect.fn('OlderJobFirstFixture.delivery')(function* makeDe
       ).pipe(Effect.mapError(scopeFailed), Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
   };
   const platform = yield* Layer.build(Layer.mergeAll(NodeCrypto.layer, FetchHttpClient.layer));
+  const worker = yield* makeSymmyJobWorker;
   const deliver = (jobId: string) => {
     const context: OutboxWorkerHandlerContext = attestOutboxWorkerHandlerContext({
       actorPrincipalId: principalId,
@@ -292,8 +340,8 @@ const makeDelivery = Effect.fn('OlderJobFirstFixture.delivery')(function* makeDe
       topic: 'integration.symmy.job-admitted.v1',
       workerKey: 'integration.symmy.execute-symmy-job',
     });
-    return makeSymmyJobWorker.pipe(
-      Effect.flatMap((worker) => worker.execute({ jobId }, context)),
+    return worker.execute({ jobId }, context).pipe(
+      Effect.provideService(OutboxWake, wake),
       Effect.provideService(SymmyEffectAdapters, { adapters: owners?.(jobId) ?? [adapterFor(jobId)] }),
       Effect.provideService(SymmyWorkerIdentity, {
         resolve: () =>
@@ -464,6 +512,151 @@ it.layer(NodeServices.layer)((suite) => {
       ),
     );
   }
+
+  suite.effect('lets newer customer jobs pass one whose worker a release cut off, and ends what they overtook', () =>
+    Effect.gen(function* interruptedJob() {
+      const fixture = yield* makeFixture(customerPlan);
+      const { admin, admit, delivered, waits } = fixture;
+      const older = yield* admit('customersBatch', 'older');
+      const newer = yield* admit('customersBatch', 'newer');
+      const attempting = (leaseMinutes: number) =>
+        admin.execute(sql`update symmy_integration.job_effects set state = 'attempting', version = version + 1,
+          claim_token = ${crypto.randomUUID()}::uuid, lease_until = clock_timestamp() + ${leaseMinutes}::int * interval '1 minute'
+          where job_id = ${older}::uuid and effect ->> 'effectKey' <> 'party'`);
+      yield* admin.execute(sql`update symmy_integration.job_effects set state = 'settled', outcome = jsonb_build_object(
+          'effectId', effect_id, 'owner', 'party.registry', 'status', 'accepted_change')
+        where job_id = ${older}::uuid and effect ->> 'effectKey' = 'party'`);
+      yield* delivered(older, 'processing', [[0, interrupted]]);
+
+      // Somebody runs it: under the lease of its steps, or under the claim of the job when one call outlasts that lease.
+      yield* attempting(1);
+      expect(yield* waits(newer)).toBe(true);
+      yield* attempting(-1);
+      yield* admin.execute(sql`update core.outbox_deliveries d set claim_expires_at = clock_timestamp() + interval '1 minute'
+        from core.outbox_messages m where m.outbox_message_id = d.outbox_message_id and m.payload_json ->> 'jobId' = ${older}`);
+      expect(yield* waits(newer)).toBe(true);
+      // Handed back, it waits in the queue and nobody runs it.
+      yield* fixture.setDelivery(older, 'pending');
+      expect(yield* waits(newer)).toBe(false);
+      // A product has no rule that ends an overtaken step, so its interrupted job still goes first.
+      yield* admin.update(symmyImportJobs).set({ routeKey: 'productsBatch' }).where(eq(symmyImportJobs.jobId, older));
+      expect(yield* waits(newer)).toBe(true);
+      yield* admin.update(symmyImportJobs).set({ routeKey: 'customersBatch' }).where(eq(symmyImportJobs.jobId, older));
+
+      const owner = partyOwner(fixture.principalId, older, 'unsent');
+      owner.up();
+      const worker = yield* makeDelivery(fixture, owner.adapters);
+      yield* worker.deliver(newer);
+      yield* worker.deliver(older);
+      expect(owner.name()).toBe('A');
+      expect(owner.calls.toSorted()).toEqual(['newer:contact', 'newer:name', 'newer:party']);
+      expect(yield* statusesOf(fixture, older)).toEqual({ contact: 'stale', name: 'stale', party: 'accepted_change' });
+    }).pipe(
+      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+      withStandInDatabaseClock,
+      Effect.scoped,
+    ),
+  );
+
+  suite.effect('ends the overtaken steps of a job that lost its authority and runs again once it is back', () =>
+    Effect.gen(function* reopenedJob() {
+      const fixture = yield* makeFixture(customerPlan);
+      const { admin, admit, waits } = fixture;
+      const older = yield* admit('customersBatch', 'older');
+      const newer = yield* admit('customersBatch', 'newer');
+      const owner = partyOwner(fixture.principalId, older, 'unsent');
+      owner.up();
+      const worker = yield* makeDelivery(fixture, owner.adapters);
+      const route = (active: boolean) =>
+        admin
+          .update(symmyJobRoutes)
+          .set({ active })
+          .where(sql`tenant_id = ${fixture.tenantId}::uuid and route_key = 'customersBatch'`);
+      yield* route(false);
+      yield* worker.deliver(older).pipe(Effect.flip);
+      expect(owner.calls).toEqual([]);
+      expect(yield* statusesOf(fixture, older)).toMatchObject({ party: 'denied' });
+      expect(yield* waits(newer)).toBe(false);
+
+      yield* route(true);
+      yield* worker.deliver(newer);
+      yield* worker.deliver(older);
+      expect(owner.name()).toBe('A');
+      expect(owner.calls.every((call) => call.startsWith('newer:'))).toBe(true);
+      expect(yield* statusesOf(fixture, older)).toEqual({ contact: 'stale', name: 'stale', party: 'stale' });
+    }).pipe(
+      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+      withStandInDatabaseClock,
+      Effect.scoped,
+    ),
+  );
+
+  suite.effect('runs an interrupted job first, then others before customers, with one customer after every four', () =>
+    Effect.gen(function* turns() {
+      const fixture = yield* makeFixture();
+      const { admit, delivered, nextJob, setDelivery, settle } = fixture;
+      const worker = yield* makeDelivery(fixture);
+      const names = new Map<string, string>();
+      const queue = Effect.fnUntraced(function* queueJob(
+        kind: 'customer' | 'price',
+        index: number,
+        dueMinutesAgo: number,
+        last: readonly (readonly [number, string])[] = [],
+      ) {
+        const name = `${kind}-${index}`;
+        const jobId = yield* admit(kind === 'customer' ? 'customersBatch' : 'priceListsBatchUpsert', name);
+        names.set(jobId, name);
+        yield* delivered(jobId, 'pending', last, dueMinutesAgo);
+        return jobId;
+      });
+      const run = Effect.fnUntraced(function* runNext() {
+        const jobId = yield* nextJob().pipe(Effect.flatMap(Effect.fromOption));
+        yield* setDelivery(jobId, 'processing');
+        yield* worker.deliver(jobId);
+        yield* setDelivery(jobId, 'done');
+        return names.get(jobId) ?? jobId;
+      });
+      // Customers wait for an hour. A release cut off the last of them; the prices came only now.
+      for (const index of [0, 1, 2, 3]) {
+        yield* queue('customer', index, 60 - index);
+      }
+      yield* queue('price', 0, 5);
+      yield* queue('price', 1, 4);
+      const ran: string[] = [yield* run()];
+      // A price arrives for every job that runs: without turns the customers would never be reached again.
+      for (let index = 2; index < 13; index += 1) {
+        yield* queue('price', index, 0);
+        ran.push(yield* run());
+      }
+      expect(ran).toEqual([
+        'customer-0',
+        'price-0',
+        'price-1',
+        'price-2',
+        'price-3',
+        'customer-1',
+        'price-4',
+        'price-5',
+        'price-6',
+        'price-7',
+        'customer-2',
+        'price-8',
+      ]);
+      // A job cut off by a release is next whatever its class and however late its new due time; a failed one is not.
+      yield* queue('price', 13, 0, [[1, failed]]);
+      // Its steps are written, so that it waits for no older price of the same record.
+      const cutOff = yield* queue('price', 14, 0, [[1, interrupted]]);
+      yield* settle(cutOff, 'customer-2');
+      yield* settle(cutOff, 'contact-2');
+      ran.length = 0;
+      ran.push(yield* run(), yield* run());
+      expect(ran).toEqual(['price-9', 'price-14']);
+    }).pipe(
+      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+      withStandInDatabaseClock,
+      Effect.scoped,
+    ),
+  );
 
   suite.effect('holds a job for the whole older job of its record, and for no other', () =>
     Effect.gen(function* wholeOlderJob() {

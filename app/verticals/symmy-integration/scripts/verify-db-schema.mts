@@ -345,6 +345,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'symmy_job_waits_for_older',
     'symmy_membership_ledger_namespace',
     'symmy_membership_lineage',
+    'symmy_next_job_in_turn',
     'symmy_original_route_active',
     'symmy_source_selector_code',
     'symmy_superseded_customers',
