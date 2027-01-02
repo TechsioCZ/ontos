@@ -57,13 +57,14 @@ Every Shell-to-MicroVertical provider attempt acquires a fresh assertion for tha
 
 ## Who asked, and from where
 
-`request_evidence` holds a server-made request ID, the `deviceId`, addresses (`realIp`, `forwardedFor`, `peerIp`), the user agent, client hints, languages, fetch metadata, a `fingerprint` over the browser details, and the method, path and referring page without their query strings. The global request middleware (`packages/core-runtime/src/http/request-evidence.ts`) captures it for every HTTP request; work that no request caused, such as a worker run, stores null. It never holds cookies, credentials, request bodies or results, and it never enters logs, traces or metrics.
+`request_evidence` holds a server-made request ID, the `deviceId`, addresses (`realIp`, `forwardedFor`, `peerIp`), the user agent, client hints, languages, fetch metadata, a `fingerprint` over the browser details, and the method, path and referring page without their query strings. The global request middleware (`packages/core-runtime/src/http/request-evidence.ts`) captures it for every HTTP request; work that no request caused is marked as below. It never holds cookies, credentials, request bodies or results, and it never enters logs, traces or metrics.
 
 Version 2 adds Accept, encoding, the HTTP version where exposed by the receiving transport, an SDK marker, a client kind and reason, and a digest over sorted header names. The Web Request adapter normalizes order and the relay changes hop headers, so this is not a wire-order fingerprint. The governed writer projects the authenticated method and verified API key ID or OAuth client and grant IDs, never the supplied key or token. Version 1 rows remain readable.
 
 A row keeps only what it does not hold already. On `core.data_access_events` and `core.action_invocations`:
 
-- `{"internal": true, "version": 3}` is a call one of our own processes made for no client: no proxy named an address, it came from the same machine, and it said nothing beyond what Node's own `fetch` says. Most rows are such. Nobody outside gets this mark: the balancer names the address of every outside request over whatever the caller sent. A module's call that lost its caller's description on the way is marked the same, so read it together with `auth_method` and `auth_context_ref`.
+- `{"internal": true, "version": 3}`: a background job did this with no HTTP request behind it. Its system identity proves it; no caller can state one.
+- `{"client": "not_recorded", "version": 3}`: nothing says who stood behind this work. Our own processes call each other like this, and most rows are such. An outside request looks the same when a module did not pass on its client, so this is **no proof that nobody outside was involved**. Look at `auth_method`, `auth_context_ref` and the rows around it. A system identity changes nothing here: the Shell also issues one for a read it does while it serves an outside caller.
 - Any other row leaves out the fields that were empty and the two its columns hold: the method is `auth_method`, the API key is in `auth_context_ref` (`better-auth-api-key:<id>`). An absent field therefore means "not stated". Nothing known of a person's request is dropped.
 
 Rows of earlier releases spell every field out. `auth.staff_security_events` and `core.audit_events` always do.

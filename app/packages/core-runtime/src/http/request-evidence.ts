@@ -94,9 +94,17 @@ export const attributedEvidence = (
   return { ...evidence, authMethod };
 };
 
-/** The evidence of a call from inside our own system: no client stands behind it, and nothing else is worth keeping. */
+/** Work a background job did with no HTTP request behind it: proven by its system identity, which no caller can state. */
 interface InternalRequestEvidence {
   readonly internal: true;
+  readonly version: 3;
+}
+/**
+ * Nothing says who stood behind this work. Our own processes call each other like this, and so arrives an outside
+ * request whose description one of them did not pass on: this is no proof that nobody outside was involved.
+ */
+interface UnrecordedRequestEvidence {
+  readonly client: 'not_recorded';
   readonly version: 3;
 }
 type Version2 = Extract<RequestEvidence, { version: 2 }>;
@@ -107,17 +115,17 @@ type Version2 = Extract<RequestEvidence, { version: 2 }>;
 export type StoredRequestEvidence =
   | Extract<RequestEvidence, { version: 1 }>
   | InternalRequestEvidence
+  | UnrecordedRequestEvidence
   | (Partial<Omit<Version2, 'version'>> & { readonly version: 2 });
 
 const isLoopback = (peer: string | null) =>
   peer === null || peer === '::1' || peer.startsWith('127.') || peer.startsWith('::ffff:127.');
 
 /**
- * A call one of our processes made for no client: no address named by a proxy, from this machine, and nothing said
- * beyond what Node's own `fetch` says of itself (undici says nothing). The balancer names the address of every outside
- * request over whatever the caller sent, so nobody outside passes for internal; a call that states more is kept whole.
+ * Whether a request describes nobody: no address named by a proxy, from this machine, and nothing said beyond what
+ * Node's own `fetch` says of itself (undici says nothing). A request that states anything more is kept whole.
  */
-const isInternal = (evidence: Version2) =>
+const describesNobody = (evidence: Version2) =>
   evidence.realIp === null &&
   evidence.forwardedFor.length === 0 &&
   isLoopback(evidence.peerIp) &&
@@ -133,17 +141,23 @@ const isInternal = (evidence: Version2) =>
 const isEmpty = <Value>(value: Value) =>
   Predicate.isNullish(value) || (Predicate.isObjectOrArray(value) && Object.keys(value).length === 0);
 
-/** The evidence one governed row keeps: only the fact for internal work, and no empty or repeated field for the rest. */
+/**
+ * The evidence one governed row keeps: no empty or repeated field, and a marker where nobody is described. A system identity alone
+ * proves nothing about an HTTP request: the Shell issues one for a read it does while it serves an outside caller.
+ */
 export const storedEvidence = (
   evidence: RequestEvidence | null,
   principal: Parameters<typeof attributedEvidence>[1],
 ): StoredRequestEvidence | null => {
+  if (evidence === null) {
+    return principal.authMethod === 'system' ? { internal: true, version: 3 } : { client: 'not_recorded', version: 3 };
+  }
   const attributed = attributedEvidence(evidence, principal);
   if (attributed === null || attributed.version === 1) {
     return attributed;
   }
-  if (isInternal(attributed)) {
-    return { internal: true, version: 3 };
+  if (describesNobody(attributed)) {
+    return { client: 'not_recorded', version: 3 };
   }
   const { apiKeyId: _apiKeyId, authMethod: _authMethod, ...kept } = attributed;
   return { ...Object.fromEntries(Object.entries(kept).filter(([, value]) => !isEmpty(value))), version: 2 };

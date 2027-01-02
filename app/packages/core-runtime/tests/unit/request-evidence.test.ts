@@ -154,16 +154,22 @@ const NODE_FETCH = {
 };
 const machine = { authContextRef: 'better-auth-api-key:key-1', authMethod: 'api_key' };
 
-it.effect('keeps of a call between our own processes only that it was internal', () =>
-  Effect.gen(function* internalCalls() {
+const NOT_RECORDED = { client: 'not_recorded', version: 3 };
+
+it.effect('says internal only of a system job without any request, and never of a call that lost its client', () =>
+  Effect.gen(function* unrecordedCalls() {
+    const job = { authContextRef: 'job:outbox:run:1', authMethod: 'system' };
+    expect(storedEvidence(null, job)).toEqual({ internal: true, version: 3 });
+    expect(storedEvidence(null, machine)).toEqual(NOT_RECORDED);
     for (const headers of [{}, NODE_FETCH]) {
-      expect(storedEvidence(yield* received(headers), machine)).toEqual({ internal: true, version: 3 });
+      // An integration call whose address a module did not pass on, and the read the Shell does for it as a system job.
+      expect(storedEvidence(yield* received(headers), machine)).toEqual(NOT_RECORDED);
+      expect(storedEvidence(yield* received(headers), job)).toEqual(NOT_RECORDED);
     }
-    expect(storedEvidence(null, machine)).toBeNull();
   }),
 );
 
-it.effect('never takes a request that names a client, or comes from another machine, for internal', () =>
+it.effect('keeps every request that names a client or comes from another machine', () =>
   Effect.gen(function* outsideCalls() {
     const outside: readonly (readonly [Record<string, string>, string?])[] = [
       [{ 'x-real-ip': '203.0.113.7' }],
