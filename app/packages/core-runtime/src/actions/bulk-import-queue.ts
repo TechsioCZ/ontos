@@ -31,6 +31,18 @@ export const BULK_IMPORT_WORKLOADS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * The bulk imports an integration waits for inside its own HTTP request: admitting a batch, the Privacy intake that
+ * admission starts with, and each stock row. Its request ends at 25 s, so they go before the writes of admitted jobs,
+ * which run from a durable queue. Measured on STABLE (2027-01-02): behind a customer import's job writes one admission
+ * took 18 s (median) and one stock row 7 s, and a tenth of the batches answered 503.
+ */
+const CALLER_WAITS_WORKLOADS: ReadonlySet<string> = new Set([
+  'commerce.inventory.source-write',
+  'integration.symmy-admit',
+  'privacy.core.source-processing-intake',
+]);
+
+/**
  * How long one Action waits for its place, its turn and the Tenant row, and prepares before the row, together. The
  * caller must still get the retryable 503: a Symmy route answers at 25 s and a host cuts a request off at 30 s with an
  * answer nobody may retry.
@@ -111,7 +123,7 @@ const straightToTheRow: TenantWriteTurn = {
  * waits for it, so an import waiting here waits for nobody it would not have waited for at the row.
  */
 const makeImportTurn = Effect.fn('BulkImportQueue.makeTurn')(function* makeImportTurn(
-  places: BulkImportPlaces,
+  takePlace: ReturnType<BulkImportPlaces['take']>,
   tenantId: string,
 ) {
   // Whole milliseconds left; zero would switch the server's statement deadline off.
@@ -148,7 +160,7 @@ const makeImportTurn = Effect.fn('BulkImportQueue.makeTurn')(function* makeImpor
     connect: Effect.fnUntraced(function* connectInTurn(transaction) {
       const limit = yield* remaining;
       // The refusal is inside the span: a wait that reached the limit ends as a failure.
-      yield* waiting(places.take(tenantId).pipe(Effect.timeoutOption(limit))).pipe(
+      yield* waiting(takePlace.pipe(Effect.timeoutOption(limit))).pipe(
         Effect.filterOrFail(
           (place) => Option.isSome(place),
           () => waitedTooLong(),
@@ -189,4 +201,12 @@ const makeImportTurn = Effect.fn('BulkImportQueue.makeTurn')(function* makeImpor
 export const openBulkImportQueue =
   (places: BulkImportPlaces) =>
   (accessWorkload: AccessWorkload | undefined, scope: OperationalScope): Effect.Effect<TenantWriteTurn> =>
-    isBulkImport(accessWorkload, scope) ? makeImportTurn(places, scope.tenantId) : Effect.succeed(straightToTheRow);
+    isBulkImport(accessWorkload, scope)
+      ? makeImportTurn(
+          places.take(
+            scope.tenantId,
+            accessWorkload?.workloads.some((workload) => CALLER_WAITS_WORKLOADS.has(workload)) === true,
+          ),
+          scope.tenantId,
+        )
+      : Effect.succeed(straightToTheRow);
